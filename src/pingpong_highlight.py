@@ -11,15 +11,16 @@ v4.20 在 v4.19 基础上的改动:
     - 读取并利用球拍 (racket) 与对阵双方主球员 (player) 坐标: 基于球台几何与邻台隔离锁定 2 名对阵主球员
       (自动过滤裁判、观众与隔壁台球友), 执行时序关联、EMA 平滑与球拍归属绑定;
     - 精准修正击球事件 (hit): 融合「球拍-乒乓球接触距离」与球速折返联合判定击球帧, 提取挥拍速度与出球合成方向;
-    - 新增 4 项实战视觉特效 (加上保留的 3 项经典特效共 7 项):
+    - 新增 4 项实战视觉特效 (加上保留的 3 项经典特效与比分共 8 项):
         经典老特效: trail(球轨迹残影) / dust(触球与落台灰尘) / mini_table(迷你球台落点连线)
+        比分: score(迷你球台上/下的实时比分, 可单独关闭, 需配合 mini_table 或 mini_radar)
         升级新特效: hit_impact(拍面定向爆尘与重板瞬光) /
                    mini_radar(迷你球台球员站位雷达与击球线路) / foot_dust(急停救球擦地微尘) /
                    rally_counter(回合连击板数与峰值球速面板)
     - 精彩集锦里的 hit_impact 默认全渲染: 不按 power 筛选, 半径 x1.5, 时长 ceil(fps*0.25) 帧;
     - 前置集锦选片升级: 综合球速、主球员跑动总跨度、挥拍峰值速度与相持板数排序, 兼顾暴冲快球与中远台神仙救球;
     - 支持黑幕前集锦与黑幕后全局正片独立勾选特效: 新增 --prepend-fx (默认 all 全特效) 与
-      --main-fx (默认 trail,dust,mini_table,mini_radar,rally_counter: 经典三件套 + 迷你球台雷达/连击面板),
+      --main-fx (默认 trail,dust,mini_table,score,mini_radar,rally_counter: 经典三件套 + 比分 + 迷你球台雷达/连击面板),
       WebUI 同步支持逐项勾选。
 
 v4.19 在 v4.18 基础上的改动:
@@ -191,12 +192,40 @@ _RACKET_CLASS_NAMES = ("racket", "paddle", "paddel", "pingpang paddel", "bat", "
 _BALL_CLASS_ALIASES = ("pingpangball", "pingpongball", "ppball", "乒乓球")
 
 # 特效键定义: 经典三件套 (legacy) + 升级四件套 (new)
-LEGACY_FX_KEYS = ("trail", "dust", "mini_table")
+LEGACY_FX_KEYS = ("trail", "dust", "mini_table", "score")
 NEW_FX_KEYS = ("hit_impact", "mini_radar", "foot_dust", "rally_counter")
 ALL_FX_KEYS = LEGACY_FX_KEYS + NEW_FX_KEYS
-# 正片默认: 经典三件套 + 迷你球台周围的 HUD (雷达/连击面板)
-MAIN_DEFAULT_FX_KEYS = ("trail", "dust", "mini_table", "mini_radar", "rally_counter")
+# 正片默认: 经典三件套 + 迷你球台周围的 HUD (比分/雷达/连击面板)
+MAIN_DEFAULT_FX_KEYS = ("trail", "dust", "mini_table", "score", "mini_radar", "rally_counter")
 MAIN_DEFAULT_FX_CSV = ",".join(MAIN_DEFAULT_FX_KEYS)
+
+# HUD 配色（BGR）：深海军蓝面板 + 低饱和青绿球台 + 暖金/冷青点缀
+# 目标是和 WebUI 的深色玻璃拟态一致，避免高饱和荧光色
+_HUD = {
+    "panel_bg": (38, 26, 18),        # #121A26
+    "panel_border": (136, 112, 90),  # #5A7088
+    "table": (69, 74, 46),           # #2E4A45
+    "apron": (50, 38, 30),           # #1E2632
+    "line": (242, 238, 232),         # #E8EEF2
+    "line_soft": (214, 192, 166),    # #A6C0D6
+    "net": (232, 216, 159),          # #9FD8E8
+    "label": (184, 170, 154),        # #9AAAB8
+    "header": (240, 230, 220),       # #DCE6F0
+    "score_far": (121, 200, 242),    # #F2C879 暖金
+    "score_near": (232, 211, 127),   # #7FD3E8 冷青
+    "player0": (90, 180, 232),       # #E8B45A 暖金
+    "player1": (214, 199, 95),       # #5FC7D6 冷青
+    "landing_line": (239, 227, 143), # #8FE3EF
+    "landing_old": (196, 184, 127),  # #7FB8C4
+    "landing_new": (242, 232, 174),  # #AEE8F2
+    "speed": (250, 244, 216),        # #D8F4FA
+    "badge_bg": (40, 28, 20),        # #141C28
+    "badge_border": (120, 100, 80),  # #506478
+    "badge_gold": (121, 200, 242),   # #F2C879
+    "badge_aqua": (232, 211, 127),   # #7FD3E8
+    "badge_label": (200, 185, 170),  # #AAB9C8
+    "badge_peak": (222, 205, 188),   # #BCCDDE
+}
 
 
 def parse_fx_set(spec, default_mode="legacy"):
@@ -281,6 +310,9 @@ def parse_args():
                    help="实例中心离画面中心超过该比例×长边时丢弃 (0=关闭)")
     p.add_argument("--ball-conf", type=float, default=0.50,
                    help="乒乓球检测最小置信度, 低于该值的球候选在收集阶段直接丢弃")
+    p.add_argument("--table-conf", type=float, default=0.48,
+                   help="球台检测最小置信度 (机位时间轴 + 四角提取), 默认 0.48; "
+                        "低置信素材 (如转播广角) 可降到 0.30 以恢复机位几何")
     p.add_argument("--no-audio", action="store_true", help="不保留原声")
     p.add_argument("--cut", action=argparse.BooleanOptionalAction, default=True,
                    help="是否按回合剪辑（默认开启）。--no-cut 时整段视频加特效，"
@@ -300,8 +332,10 @@ def parse_args():
                    help="黑幕前「前置精彩集锦」启用的特效: all(默认, 全部特效) / legacy(仅经典老特效) / "
                         "none(无特效) 或逗号分隔列表 (" + ",".join(ALL_FX_KEYS) + ")")
     p.add_argument("--main-fx", default=MAIN_DEFAULT_FX_CSV,
-                   help="黑幕后「全局剪辑正片」启用的特效: 默认 trail,dust,mini_table,mini_radar,rally_counter "
-                        "(经典三件套 + 迷你球台雷达/连击面板) / legacy(仅经典三件套) / all / none / 逗号分隔列表")
+                   help="黑幕后「全局剪辑正片」启用的特效: 默认 "
+                        "trail,dust,mini_table,score,mini_radar,rally_counter "
+                        "(经典三件套 + 比分 + 迷你球台雷达/连击面板) / legacy(经典三件套含比分) / "
+                        "all / none / 逗号分隔列表")
     p.add_argument("--hit-impact-all", action=argparse.BooleanOptionalAction, default=False,
                    help="调试: 正片也全渲染 hit_impact (精彩集锦默认已全渲染, 不再按 power 筛选)")
     # 兼容旧版预设/命令行遗留参数, 静默忽略不报错
@@ -510,6 +544,38 @@ def load_detections(path):
     if not frames:
         raise RuntimeError("raw_detections.jsonl 为空或无法解析")
     return [frames[k] for k in sorted(frames.keys())]
+
+
+def estimate_ball_radius(frames):
+    """从推理日志的球 bbox 估计一个全片统一半径 (像素)。
+
+    用中位数抵抗遮挡/拖影/错误框；插值帧直接复用该半径。
+    返回 (radius, sample_count)。
+    """
+    vals = []
+    for fr in frames or []:
+        for d in fr.get("detections", []):
+            if d.get("class") != "pingpangball":
+                continue
+            if float(d.get("confidence", 0.0)) < 0.2:
+                continue
+            b = d.get("bbox")
+            if not (isinstance(b, (list, tuple)) and len(b) == 4):
+                continue
+            try:
+                w = float(b[2]) - float(b[0])
+                h = float(b[3]) - float(b[1])
+            except (TypeError, ValueError):
+                continue
+            if w <= 0 or h <= 0:
+                continue
+            r = (w + h) / 4.0
+            if 1.5 <= r <= 60.0:
+                vals.append(r)
+    if not vals:
+        return 0.0, 0
+    vals.sort()
+    return float(np.median(np.asarray(vals, dtype=np.float64))), len(vals)
 
 
 # =====================================================================
@@ -1042,7 +1108,7 @@ def _point_in_corridor(pt, corridor):
 
 def extract_table_geometry(frames, img_hw, debug=False, persp_blend=0.0,
                            corridor_margin=0.45, corridor_extend=1.2,
-                           center_dist_ratio=0.3):
+                           center_dist_ratio=0.3, table_conf=0.48):
     """
     参数
     ----
@@ -1055,7 +1121,7 @@ def extract_table_geometry(frames, img_hw, debug=False, persp_blend=0.0,
     center_dist_max = center_dist_ratio * max(w, h) if center_dist_ratio else None
     all_table_pts, table_quads = [], []
     for fr in sample_frames:
-        pts = _get_polygon_pts_single(fr, "table", conf_min=0.5, img_hw=img_hw,
+        pts = _get_polygon_pts_single(fr, "table", conf_min=table_conf, img_hw=img_hw,
                                        center_dist_max=center_dist_max)
         if pts is not None and len(pts) >= 4:
             all_table_pts.append(pts)
@@ -1367,7 +1433,7 @@ def detect_camera_timeline(frames, total_frames, img_hw, fps, args):
         best_net, best_nd = None, 1e18
         for det in fr.get("detections", []):
             conf = det.get("confidence", 0.0)
-            if conf < 0.48:
+            if conf < float(getattr(args, "table_conf", 0.48) or 0.48):
                 continue
             b = det.get("bbox")
             if not b or len(b) != 4:
@@ -1600,13 +1666,15 @@ def detect_camera_timeline(frames, total_frames, img_hw, fps, args):
         geo = extract_table_geometry(
             c_frames, img_hw, debug=args.debug,
             corridor_margin=args.corridor_margin, corridor_extend=args.corridor_extend,
-            center_dist_ratio=args.center_dist_ratio)
+            center_dist_ratio=args.center_dist_ratio,
+            table_conf=getattr(args, "table_conf", 0.48))
         if geo is None and args.center_dist_ratio:
             # 副机位球台可能偏离中心超过默认 0.2, 自动放宽重试一次
             geo = extract_table_geometry(
                 c_frames, img_hw, debug=args.debug,
                 corridor_margin=args.corridor_margin, corridor_extend=args.corridor_extend,
-                center_dist_ratio=max(float(args.center_dist_ratio), 0.40))
+                center_dist_ratio=max(float(args.center_dist_ratio), 0.40),
+                table_conf=getattr(args, "table_conf", 0.48))
         if geo is not None:
             _, s_px_m = estimate_gravity_px_per_frame2(geo, None, fps, w, h, debug=False)
             geo["s_px_m"] = s_px_m
@@ -1644,7 +1712,8 @@ def detect_camera_timeline(frames, total_frames, img_hw, fps, args):
     }
 
 
-def run_multi_camera_track_and_events(cam_timeline, ball_cands, fps, in_w, in_h, args, pr_data=None):
+def run_multi_camera_track_and_events(cam_timeline, ball_cands, fps, in_w, in_h, args, pr_data=None,
+                                     ball_radius=0.0):
     """多机位模式下按机位去静止球、按镜头隔离追踪/抛物线净化/平滑补帧/落点检测与跨焦段球速归一化。"""
     shots = cam_timeline["shots"]
     cam_geos = cam_timeline["cam_geos"]
@@ -1713,7 +1782,7 @@ def run_multi_camera_track_and_events(cam_timeline, ball_cands, fps, in_w, in_h,
             continue
 
         main_track_all.update(sh_main)
-        sh_filled = interpolate_track(
+        sh_filled, sh_bounce_hints = interpolate_track(
             sh_main, fps, in_w, in_h, debug=False,
             table_geo=geo, g_frame=sh_g, smooth=(not args.no_track_smooth))
         filled_all.update(sh_filled)
@@ -1721,7 +1790,9 @@ def run_multi_camera_track_and_events(cam_timeline, ball_cands, fps, in_w, in_h,
         sh_evs, sh_bh = detect_bounce_events(
             sh_filled, geo, fps, table_edge_tol=args.table_edge_tol,
             racket_by_frame=(pr_data or {}).get("racket_by_frame"),
-            players_by_frame=(pr_data or {}).get("players_by_frame"))
+            players_by_frame=(pr_data or {}).get("players_by_frame"),
+            bounce_hints=sh_bounce_hints, debug=args.debug,
+            ball_radius=ball_radius)
         events_all.extend(sh_evs)
         bounce_halves_all.update(sh_bh)
 
@@ -3469,14 +3540,15 @@ def _ballistic_fill_gap(seg_f, seg_x, seg_y, i, frame_w, frame_h,
          拼接落地前/弹起后两段重力抛物线 (消除旧版弹跳缺口退化为悬空水平弦的问题)。
       3) 常规自由飞行缺口: x 走弦, y 走端点钉死且重力加速度有界的抛物线
          a ∈ [0.20·g_frame, 2.8·g_frame] (无实测速度时采用标定重力 g_frame), 彻底杜绝反重力直弦与失控过冲。
-    返回 (pts, mode): mode ∈ {"ballistic", "bounce_2arc", "skipped"}。
+    返回 (pts, mode, contact): mode ∈ {"ballistic", "bounce_2arc", "skipped"};
+      contact 仅 bounce_2arc 有效, 为 {frame, x, y} 的台面接触点。
     """
     f0, f1 = int(seg_f[i]), int(seg_f[i + 1])
     x0, y0 = float(seg_x[i]), float(seg_y[i])
     x1, y1 = float(seg_x[i + 1]), float(seg_y[i + 1])
     D = float(f1 - f0)
     if D <= 1:
-        return [], "skipped"
+        return [], "skipped", None
 
     bps = bps or {}
     # 若 i 是断点, 左侧不再跨越 i 向前取速度; 若 i+1 是断点, 右侧同理
@@ -3489,11 +3561,11 @@ def _ballistic_fill_gap(seg_f, seg_x, seg_y, i, frame_w, frame_h,
     if D >= 3:
         dx_gap = x1 - x0
         if vx0 is not None and vx1 is not None and vx0 * vx1 < 0 and (abs(vx0) > 2.0 or abs(vx1) > 2.0):
-            return [], "skipped"
+            return [], "skipped", None
         if vx0 is not None and abs(vx0) > 4.0 and dx_gap * vx0 < 0 and abs(dx_gap) > 10.0:
-            return [], "skipped"
+            return [], "skipped", None
         if vx1 is not None and abs(vx1) > 4.0 and dx_gap * vx1 < 0 and abs(dx_gap) > 10.0:
-            return [], "skipped"
+            return [], "skipped", None
 
     # 2) 缺口内含单次台面弹跳 (下降 -> 弹起): 双段重力抛物线闭式重建
     if vy0 is not None and vy1 is not None and vy0 > 1.5 and vy1 < -1.5:
@@ -3522,9 +3594,12 @@ def _ballistic_fill_gap(seg_f, seg_x, seg_y, i, frame_w, frame_h,
                             u = t - tau_b
                             yi = yb + vy_out * u + 0.5 * g_frame * u * u
                         pts.append([_clamp(xi, 0, frame_w - 1), _clamp(yi, 0, frame_h - 1)])
-                    return pts, "bounce_2arc"
+                    return pts, "bounce_2arc", {
+                        "frame": int(round(f0 + tau_b)),
+                        "x": float(xb), "y": float(yb),
+                    }
         if D >= 4:
-            return [], "skipped"
+            return [], "skipped", None
 
     # 3) 常规同弧自由飞行缺口: 端点钉死 + 有界物理重力
     a_cands = []
@@ -3535,10 +3610,10 @@ def _ballistic_fill_gap(seg_f, seg_x, seg_y, i, frame_w, frame_h,
     if a_cands:
         a_raw = sum(a_cands) / len(a_cands)
         if not math.isfinite(a_raw):
-            return [], "skipped"
+            return [], "skipped", None
         # 若跨缺口需要强反重力向上加速(且未通过上方台面弹跳双弧检验, 如从前景落网球跳到高处背景台球), 拒绝硬连直线!
         if D >= 2 and a_raw < -0.65 * g_frame:
-            return [], "skipped"
+            return [], "skipped", None
         a = _clamp(a_raw, 0.20 * g_frame, 2.8 * g_frame)
     else:
         a = g_frame
@@ -3550,7 +3625,7 @@ def _ballistic_fill_gap(seg_f, seg_x, seg_y, i, frame_w, frame_h,
         xi = x0 + (x1 - x0) * t / D
         yi = y0 + vy0_eff * t + 0.5 * a * t * t
         pts.append([_clamp(xi, 0, frame_w - 1), _clamp(yi, 0, frame_h - 1)])
-    return pts, "ballistic"
+    return pts, "ballistic", None
 
 
 def interpolate_track(main_track, fps, frame_w, frame_h, debug=False,
@@ -3575,6 +3650,7 @@ def interpolate_track(main_track, fps, frame_w, frame_h, debug=False,
     segments.append(cur)
 
     filled = {}
+    bounce_hints = []
     n_ballistic = n_bounce = n_skipped = 0
     for seg in segments:
         if len(seg) == 1:
@@ -3599,13 +3675,15 @@ def interpolate_track(main_track, fps, frame_w, frame_h, debug=False,
             gs, ge = seg[i], seg[i + 1]
             if ge - gs <= 1:
                 continue
-            pts, mode = _ballistic_fill_gap(
+            pts, mode, contact = _ballistic_fill_gap(
                 seg_f, seg_x, seg_y, i, frame_w, frame_h,
                 g_frame=g_frame, table_geo=table_geo, bps=bps)
             if mode == "ballistic":
                 n_ballistic += 1
             elif mode == "bounce_2arc":
                 n_bounce += 1
+                if contact is not None:
+                    bounce_hints.append(contact)
             else:
                 n_skipped += 1
                 continue
@@ -3614,8 +3692,9 @@ def interpolate_track(main_track, fps, frame_w, frame_h, debug=False,
     if debug:
         n_interp = sum(1 for v in filled.values() if v[2])
         log(f"  补帧+分段抛物线平滑(smooth={smooth}): 原始 {len(main_track)} 帧 -> 填充后 {len(filled)} 帧 "
-            f"(插值 {n_interp}; 弹道缺口 {n_ballistic}, 弹跳双弧缺口 {n_bounce}, 跨反向留白 {n_skipped})")
-    return filled
+            f"(插值 {n_interp}; 弹道缺口 {n_ballistic}, 弹跳双弧缺口 {n_bounce}, "
+            f"台面接触提示 {len(bounce_hints)}, 跨反向留白 {n_skipped})")
+    return filled, bounce_hints
 
 
 # =====================================================================
@@ -3692,12 +3771,180 @@ def _finalize_rally(rally_periods, current_rally, end_reason, rally_min_duration
             and not current_rally.get("bounce_seen", False)):
         return False
     rally_periods.append({
+        "rally_no": len(rally_periods) + 1,     # 1-based, 与日志/片段对照一致
         "start_frame": current_rally["start_frame"],
         "end_frame": current_rally["end_frame"],
         "duration": round(rally_duration, 2),
         "start_reason": current_rally.get("start_reason", "unknown"),
-        "ended_reason": end_reason})
+        "ended_reason": end_reason,
+        "last_hit": current_rally.get("last_hit"),
+        "first_hit": current_rally.get("first_hit"),
+        "bounces": list(current_rally.get("bounces") or []),
+        "bounce_floor": current_rally.get("bounce_floor"),
+        "end_ball_side": current_rally.get("end_ball_side"),
+    })
     return True
+
+
+def _opposite_side(side):
+    if side == "FAR":
+        return "NEAR"
+    if side == "NEAR":
+        return "FAR"
+    return None
+
+
+def infer_point_winner(rally):
+    """根据最后一拍 / 最后一跳 / 结束时球的位置推断得分方 (FAR/NEAR)。
+
+    规则参考乒乓球:
+      - 发球必须先落发球方半台, 再落接发方半台;
+      - 非发球回合, 球必须落到对方半台; 落到自己半台 = 失误;
+      - 球合法落台后对手没有还击 → 击球方得分;
+      - 没有合法落台 (出界/下网) → 击球方失分。
+    识别错误兼容: 只信任 high/medium 置信度的最后一拍; 落点区分 strict/edge;
+    无法判断时返回 winner_side=None, 不计分。
+    """
+    reason = rally.get("ended_reason")
+    unknown = {"winner_side": None, "loser_side": None,
+               "point_reason": reason or "unknown", "confidence": "none"}
+    if reason in ("camera_cut_closeup", "video_end", "gap_split"):
+        return unknown
+
+    last_hit = rally.get("last_hit") or {}
+    first_hit = rally.get("first_hit") or {}
+    floor = int(rally.get("bounce_floor") if rally.get("bounce_floor") is not None else -10 ** 9)
+    bounces = [b for b in (rally.get("bounces") or [])
+               if b.get("half") in ("FAR", "NEAR")
+               and int(b.get("frame", -1)) >= floor]
+    end_side = rally.get("end_ball_side")
+    h_side = last_hit.get("hit_side")
+    h_conf = last_hit.get("hit_conf")
+
+    # 没有可信的最后一拍: 只能用同半台双弹兜底 (接球方没接到)
+    if h_side not in ("FAR", "NEAR") or h_conf not in ("high", "medium"):
+        if len(bounces) >= 2 and bounces[-1].get("half") == bounces[-2].get("half"):
+            fail_side = bounces[-1]["half"]
+            strict = (bounces[-1].get("adopted") == "strict"
+                      and bounces[-2].get("adopted") == "strict")
+            return {"winner_side": _opposite_side(fail_side),
+                    "loser_side": fail_side,
+                    "point_reason": "double_bounce_no_hit",
+                    "confidence": "medium" if strict else "low"}
+        return unknown
+
+    h_frame = int(last_hit.get("frame", -1))
+    post = [b for b in bounces if int(b.get("frame", -1)) > h_frame]
+    first_hit_frame = int(first_hit.get("frame", -1))
+    first_bounce_frame = int(bounces[0].get("frame", -1)) if bounces else -1
+    # 发球击球必须发生在回合第一跳之前; 否则只是接发/还击
+    serve_like = (first_hit_frame == h_frame and first_bounce_frame > 0
+                  and h_frame <= first_bounce_frame + 1)
+
+    if reason == "out_first_landing":
+        return {"winner_side": _opposite_side(h_side), "loser_side": h_side,
+                "point_reason": "hit_out_first_landing",
+                "confidence": "high" if h_conf == "high" else "medium"}
+    if reason == "serve_fault":
+        return {"winner_side": _opposite_side(h_side), "loser_side": h_side,
+                "point_reason": "serve_fault", "confidence": "medium"}
+
+    if serve_like:
+        # 发球第一跳允许落在自己半台, 先去掉这一跳再按普通回合判断
+        post_serve = post[1:] if post and post[0].get("half") == h_side else post
+        first_s = post_serve[0] if post_serve else None
+        if (first_s is not None and first_s.get("half") != h_side
+                and first_s.get("adopted") in ("strict", "edge")):
+            return {"winner_side": h_side, "loser_side": _opposite_side(h_side),
+                    "point_reason": "receiver_missed_serve",
+                    "confidence": "medium"}
+        # 发球后连续两跳都在自己半台 = 发球失误
+        if (len(post_serve) >= 2
+                and post_serve[0].get("half") == h_side
+                and post_serve[1].get("half") == h_side):
+            return {"winner_side": _opposite_side(h_side), "loser_side": h_side,
+                    "point_reason": "serve_fault", "confidence": "medium"}
+        if end_side == h_side:
+            return {"winner_side": _opposite_side(h_side), "loser_side": h_side,
+                    "point_reason": "serve_fault", "confidence": "medium"}
+        if end_side in ("FAR", "NEAR") and end_side != h_side:
+            # 球已过网但没有检测到第二跳: 可能漏检, 低置信度判发球方得分
+            return {"winner_side": h_side, "loser_side": _opposite_side(h_side),
+                    "point_reason": "receiver_missed_serve_no_bounce",
+                    "confidence": "low"}
+        return unknown
+
+    # 普通还击: 只有击球后的第一次落点回到自己半台才是失误
+    first_b = post[0] if post else None
+    if first_b is not None and first_b.get("half") == h_side:
+        return {"winner_side": _opposite_side(h_side), "loser_side": h_side,
+                "point_reason": "own_side_bounce",
+                "confidence": "high" if h_conf == "high" else "medium"}
+
+    # 合法落到对方半台且之后没有新的击球 (last_hit 已是最新一拍) → 对手没接到
+    good = [b for b in post
+            if b.get("half") != h_side and b.get("adopted") in ("strict", "edge")]
+    if good:
+        strict = any(b.get("adopted") == "strict" for b in good)
+        return {"winner_side": h_side, "loser_side": _opposite_side(h_side),
+                "point_reason": "receiver_missed",
+                "confidence": "high" if strict and h_conf == "high" else "medium"}
+
+    # 没有检测到合法落点: 结合结束时球的位置判断是否已过网
+    if end_side in ("FAR", "NEAR"):
+        if end_side != h_side:
+            return {"winner_side": h_side, "loser_side": _opposite_side(h_side),
+                    "point_reason": "receiver_missed_no_bounce",
+                    "confidence": "medium" if h_conf == "high" else "low"}
+        return {"winner_side": _opposite_side(h_side), "loser_side": h_side,
+                "point_reason": "no_cross",
+                "confidence": "medium" if h_conf == "high" else "low"}
+
+    if reason in ("ball_out_of_table", "ball_too_slow", "ball_lost", "no_bounce"):
+        return {"winner_side": _opposite_side(h_side), "loser_side": h_side,
+                "point_reason": "hit_error", "confidence": "low"}
+    return unknown
+
+
+def assign_scores(rallies, log=None, debug=False):
+    """按回合顺序推断得分方, 维护 11 分制比分; 每局结束 (11 分且领先 2 分) 清零。"""
+    score = {"FAR": 0, "NEAR": 0}
+    game = 1
+    judged = 0
+    games_done = 0
+    for rally_no, r in enumerate(
+            sorted(rallies, key=lambda x: int(x.get("start_frame", 0))), start=1):
+        r.setdefault("rally_no", rally_no)   # 1-based 回合序号, 供日志/片段对照
+        r["score_start"] = {"FAR": score["FAR"], "NEAR": score["NEAR"]}
+        r["game"] = game
+        res = infer_point_winner(r)
+        r["winner_side"] = res["winner_side"]
+        r["loser_side"] = res["loser_side"]
+        r["point_reason"] = res["point_reason"]
+        r["winner_confidence"] = res["confidence"]
+        r["game_over"] = False
+        if res["winner_side"] in score:
+            score[res["winner_side"]] += 1
+            judged += 1
+            hi, lo = max(score.values()), min(score.values())
+            # 11 分制: 先到 11 分且领先 2 分; 10:10 (及之后每次平分) 必须连得 2 分才能结束
+            if hi >= 11 and hi - lo >= 2:
+                r["game_over"] = True
+                r["score_end"] = {"FAR": score["FAR"], "NEAR": score["NEAR"]}
+                games_done += 1
+                game += 1
+                score = {"FAR": 0, "NEAR": 0}
+        if "score_end" not in r:
+            r["score_end"] = {"FAR": score["FAR"], "NEAR": score["NEAR"]}
+    if log:
+        if debug:
+            for r in rallies:
+                log(f"  比分: 回合#{r.get('rally_no')}[{r.get('start_frame')}-{r.get('end_frame')}] "
+                    f"{r.get('score_start')} -> {r.get('score_end')} "
+                    f"winner={r.get('winner_side')} "
+                    f"({r.get('point_reason')}, {r.get('winner_confidence')})")
+        log(f"🏆 比分推断: {judged}/{len(rallies)} 回合可判分, 完成 {games_done} 局")
+    return rallies
 
 
 def _get_net_center_x(frames_or_path):
@@ -3782,7 +4029,8 @@ def _estimate_slow_speed_threshold(ball_lookup, fps):
 
 
 def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
-                         racket_by_frame=None, players_by_frame=None):
+                         racket_by_frame=None, players_by_frame=None,
+                         bounce_hints=None, debug=False, ball_radius=0.0):
     """统一落点/击球检测 (融合球拍触球定位与出球向量估计)。
 
     落点 (bounce) 两级采纳:
@@ -3793,7 +4041,7 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
                 联合判定, 提取合成击球方向 (dir_x, dir_y) 与挥拍强度 racket_snorm。
 
     返回 (events, bounce_halves):
-      events: [{frame, x, y, type('bounce'/'hit'), half, adopted,
+      events: [{frame, x, y, type('bounce'/'bounce_out'/'hit'), half, adopted,
                 table_xy, speed_kmh, ...}, ...]    # 按帧升序
       bounce_halves: {frame: 'FAR'/'NEAR'}         # 仅含 half 非空的落点, 供回合逻辑
     """
@@ -3805,6 +4053,8 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
     n = len(pts)
     if n < 3:
         return events, {}
+    seg_f = np.array([p[0] for p in pts], dtype=np.float64)
+    seg_y = np.array([p[2] for p in pts], dtype=np.float64)
     has_geo = table_geo is not None
     quad = table_geo.get("quad") if has_geo else None
     corridor = table_geo.get("corridor") if has_geo else None
@@ -3858,7 +4108,7 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
     last_bounce_frame = -10 ** 9
     last_hit_frame = -10 ** 9
     last_hit_ev = None
-    # 物理上乒乓球不可能在 <0.12s 内于台面弹跳两次; 避免弹跳峰值轻微平顶在 2 帧内重复计点误触 three_same_half
+    # 物理上乒乓球不可能在 <0.12s 内于台面弹跳两次; 避免弹跳峰值轻微平顶在 2 帧内重复计点误触 same_half_double
     bounce_cooldown_frames = max(3, int(round(fps * 0.12)))
     hit_cooldown_frames = max(4, int(round(fps * 0.16)))
     max_adj_gap = max(2, int(round(fps * 0.08)))
@@ -3893,18 +4143,64 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
         f, x, y, is_interp = pts[i]
         f_p, x_p, y_p, _ = pts[i - 1]
         f_n, x_n, y_n, _ = pts[i + 1]
-        # 禁止跨未补帧长缺口(如两回合间隔数秒)做局部极值与变号差分, 防止回合首尾产生伪落点/伪击球
-        if (f - f_p) > max_adj_gap or (f_n - f) > max_adj_gap:
+        prev_gap, next_gap = f - f_p, f_n - f
+        # 前侧断开: 拿不到进入速度, 无法判断是不是弹跳 → 跳过
+        # 后侧断开: 落点处常被球拍/身体/球台边缘挡住, 记录在落点后断掉;
+        #           这种点只用"进入速度 + 之后的球位"做单侧判断 (tail_gap), 且只收严格台面点。
+        if prev_gap > max_adj_gap:
             continue
+        tail_gap = max_adj_gap < next_gap <= int(round(fps * 0.6))
         ev_type = None
         is_local_y_max = (y >= pts[i - 1][2] and y >= pts[i + 1][2])
         vy_prev, vy_next = y - y_p, y_n - y
-        # vy 变号门槛: 插值帧(球漏检期间被填充, 平滑会压低帧间位移)用低门槛 0.01,
-        # 真实检测帧保持 0.1 以挡亚像素噪声
-        vy_gate = 0.01 if is_interp else 0.1
-        if is_local_y_max and vy_prev > vy_gate and vy_next < -vy_gate:
+        # vy 变号门槛统一 0.05 px/帧: 真实帧与插值帧一致, 保留弱反向但挡掉大部分亚像素抖动
+        vy_gate = 0.05
+        is_local_peak = is_local_y_max and vy_prev > vy_gate and vy_next < -vy_gate
+        # 通道 2: 台面接触的窗口速度反向 (不要求严格 3 点局部极大值, 救回平滑抹平的弹跳)
+        is_window_peak = False
+        if not is_local_peak:
+            vy_l = _local_diff_velocity(seg_f, seg_y, i, -1, span=2, max_step=3)
+            vy_r = _local_diff_velocity(seg_f, seg_y, i, +1, span=2, max_step=3)
+            wgate = 0.30 if is_interp else 0.50
+            if (vy_l is not None and vy_r is not None
+                    and vy_l > wgate and vy_r < -wgate):
+                is_window_peak = True
+        # 遮挡/补帧接缝: 真实检测点紧邻插值点时, 若下降速度很弱, 这个"局部极大"
+        # 多半是补帧线与真实点接头处的伪峰(球被球拍/身体挡住后重新出现),
+        # 不是台面落点; 直接清掉两个通道, 避免伪落点触发回合结束。
+        if (is_local_peak or is_window_peak) and not is_interp:
+            if ((pts[i - 1][3] or pts[i + 1][3]) and vy_prev < 2.0):
+                if debug:
+                    log(f"    [补帧接缝跳落点] @{f} 球=({x:.0f},{y:.0f}) "
+                        f"vy_prev={vy_prev:.1f} vy_next={vy_next:.1f}")
+                is_local_peak = False
+                is_window_peak = False
+        # 后侧断开 (tail_gap): 只用进入速度 + 之后的球位做单侧判断;
+        # 必须是明确下降段的末端, 且几何上只收严格台面点, 避免"飞出画面"被当成落点。
+        if tail_gap:
+            if vy_prev < 2.0 or not is_local_peak:
+                continue
+        # 拍面触球不是台面落点: 球拍紧贴球 + 速度明显折返, 且球心明显高于台面
+        # (不在台面图像四边形内) 时, 这是挥拍把球捞起来, 不是球落到台面。
+        paddle_touch = False
+        if is_local_peak or is_window_peak:
+            _rt = _find_nearby_racket(f, x, y)
+            if _rt is not None:
+                _rd, _rrec = _rt
+                _dv = math.hypot(x_n - x_p, y_n - y_p)
+                if (_rd <= max(14.0, 0.50 * _rrec["diag"]) and _dv > 3.0):
+                    _tprobe = (img_to_table(table_geo, (x, y + ball_radius))
+                               if has_geo else None)
+                    if _tprobe is None or not _on_table_surface(_tprobe):
+                        paddle_touch = True
+                        if debug:
+                            log(f"    [拍面触球] @{f} 球=({x:.0f},{y:.0f}) "
+                                f"拍=({_rrec['cx']:.0f},{_rrec['cy']:.0f}) "
+                                f"d={_rd:.1f} diag={_rrec['diag']:.1f} dv={_dv:.1f}")
+        if (is_local_peak or is_window_peak) and not paddle_touch:
             if f - last_bounce_frame >= bounce_cooldown_frames:
-                txy = img_to_table(table_geo, (x, y)) if has_geo else None
+                geom_y = y + ball_radius
+                txy = img_to_table(table_geo, (x, geom_y)) if has_geo else None
                 half = (None if (not has_geo or txy is None)
                         else ('FAR' if txy[1] < _TY_HALF else 'NEAR'))
                 accepted = False
@@ -3912,11 +4208,14 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
                 if not has_geo:
                     accepted = True                     # 退化照收 (原②语义)
                 elif txy is not None:
-                    # _on_table_surface 过滤暂时注释 (排查落点丢失, 观察效果后决定恢复/删除)
-                    if _in_table(x, y):  # and _on_table_surface(txy):
-                        accepted = True                 # ① 严格落点
+                    if _in_table(x, geom_y):
+                        accepted = True                 # ① 图像四边形内
                         adopted = 'strict'
-                    elif (_on_edge_band(txy)            # ② 长边延长线放宽
+                    elif _on_table_surface(txy):
+                        accepted = True                 # ② 球台坐标 ±80mm 容错
+                        adopted = 'edge'
+                    elif (_on_edge_band(txy)            # ③ 长边延长线放宽
+                          and not tail_gap
                           and last_ok_frame is not None
                           and f - last_ok_frame <= _ALT_WIN_FRAMES
                           and half != last_ok_half):    # 2s 内 + 半台交替
@@ -3934,12 +4233,26 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
                     if hitter_txy is None and half in ("FAR", "NEAR"):
                         opp_slot = 1 if half == "FAR" else 0
                         hitter_txy = _lookup_player_txy(max(0, f - int(round(fps * 0.22))), opp_slot)
-                    events.append({"frame": f, "x": x, "y": y, "type": ev_type,
+                    events.append({"frame": f, "x": x, "y": geom_y, "type": ev_type,
                                    "half": half, "adopted": adopted,
                                    "table_xy": txy, "speed_kmh": spd,
-                                   "hitter_table_xy": hitter_txy})
+                                   "hitter_table_xy": hitter_txy,
+                                   "source": ("gap_edge" if tail_gap else
+                                              ("local_peak" if is_local_peak else "table_reversal"))})
                     if half is not None:
                         bounce_halves[f] = half
+                    if debug and tail_gap:
+                        log(f"    [后侧断开落点] @{f} 球=({x:.0f},{y:.0f}) half={half} "
+                            f"adopted={adopted} vy_prev={vy_prev:.1f} gap={next_gap}")
+                elif txy is not None and not _on_table_surface(txy):
+                    # 台面（含 ±80mm 容错）外的落点: 用于「击球后第一次落点出界」判罚
+                    ev_type = "bounce_out"
+                    last_bounce_frame = f
+                    spd = speed_kmh(f_p, f_n, pts[i - 1], pts[i + 1])
+                    events.append({"frame": f, "x": x, "y": geom_y, "type": "bounce_out",
+                                   "half": None, "adopted": "out",
+                                   "table_xy": txy, "speed_kmh": spd,
+                                   "hitter_table_xy": None, "source": "out"})
         if ev_type is None and (f - last_bounce_frame) >= 2 and (f - last_hit_frame) >= hit_cooldown_frames:
             vx_prev, vx_next = x - x_p, x_n - x
             is_vx_flip = (vx_prev * vx_next < 0 and abs(vx_prev) > 2.0 and abs(vx_next) > 2.0)
@@ -3948,7 +4261,8 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
             if r_match is not None:
                 r_dist, r_rec = r_match
                 dv = math.hypot(vx_next - vx_prev, vy_next - vy_prev)
-                if r_dist <= max(14.0, 0.85 * r_rec["diag"]) and (dv > 2.6 or r_rec["snorm"] >= 0.42):
+                # 拍面近 + 速度必须真的折返: 仅靠拍速(snorm)会把"球从拍旁飞过"当成击球
+                if r_dist <= max(14.0, 0.85 * r_rec["diag"]) and dv > 1.8:
                     is_racket_hit = True
             if (is_vx_flip or is_racket_hit) and _in_hit_zone(x, y):
                 ev_type = "hit"
@@ -3964,6 +4278,11 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
                 r_snorm = 0.0
                 h_slot = None
                 hit_x, hit_y = x, y
+                hit_conf = "high" if (is_vx_flip and is_racket_hit) else (
+                    "medium" if is_racket_hit else "low")
+                hit_side = None
+                if txy is not None and abs(txy[1] - _TY_HALF) >= 120:
+                    hit_side = 'FAR' if txy[1] < _TY_HALF else 'NEAR'
                 if r_match is not None:
                     r_dist, r_rec = r_match
                     r_snorm = float(r_rec["snorm"])
@@ -3984,6 +4303,9 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
                 if h_slot is None and txy is not None:
                     h_slot = 0 if txy[1] < _TY_HALF else 1
                 p_txy = _lookup_player_txy(f, h_slot)
+                # 击球方以"谁在挥拍"为准: 球在击球瞬间可能已经过网, 用球的位置会判反
+                if p_txy is not None and abs(p_txy[1] - _TY_HALF) >= 120:
+                    hit_side = 'FAR' if p_txy[1] < _TY_HALF else 'NEAR'
                 last_hit_ev = {
                     "frame": f, "x": hit_x, "y": hit_y, "type": ev_type,
                     "half": None, "adopted": None,
@@ -3991,8 +4313,44 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
                     "dir_x": float(dx_u), "dir_y": float(dy_u),
                     "racket_snorm": r_snorm, "slot": h_slot,
                     "player_table_xy": p_txy,
+                    "hit_conf": hit_conf, "hit_side": hit_side,
+                    "real_ball": (not is_interp),
                 }
                 events.append(last_hit_ev)
+    # 通道 3: 插值 bounce_2arc 的台面接触点
+    if bounce_hints and has_geo:
+        for h in bounce_hints:
+            try:
+                hf = int(h.get("frame", -1))
+                hx, hy = float(h["x"]), float(h["y"])
+            except (TypeError, ValueError, KeyError):
+                continue
+            hgeom_y = hy + ball_radius
+            if hf <= 0:
+                continue
+            if any(e.get("type") == "bounce"
+                   and abs(int(e.get("frame", -1)) - hf) <= bounce_cooldown_frames
+                   for e in events):
+                continue
+            txy = img_to_table(table_geo, (hx, hgeom_y))
+            if txy is None or abs(txy[1] - _TY_HALF) < 120:
+                continue
+            if not (_in_table(hx, hgeom_y) or _on_table_surface(txy)
+                    or _on_edge_band(txy)):
+                continue
+            half = 'FAR' if txy[1] < _TY_HALF else 'NEAR'
+            events.append({"frame": hf, "x": hx, "y": hgeom_y, "type": "bounce",
+                           "half": half,
+                           "adopted": ("strict" if _in_table(hx, hgeom_y) else "edge"),
+                           "table_xy": txy, "speed_kmh": None,
+                           "hitter_table_xy": None,
+                           "source": "interp_contact"})
+            bounce_halves[hf] = half
+    events.sort(key=lambda e: e["frame"])
+    if debug:
+        _bs = [(e.get("frame"), e.get("source"), e.get("half"))
+               for e in events if e.get("type") == "bounce"]
+        log(f"  落点事件({len(_bs)}): {_bs}")
     return events, bounce_halves
 
 
@@ -4001,7 +4359,8 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                    slow_speed_window_sec=1.0, slow_speed_min_in_play_sec=0.8,
                    out_of_table_timeout=1.0, no_bounce_timeout=2.0,
                    bounce_halves=None, net_center_x_hint=None,
-                   cam_timeline=None, rally_start_mode="auto", debug=False):
+                   cam_timeline=None, rally_start_mode="auto", debug=False,
+                   events=None, ball_radius=0.0):
     if not filled_track or fps <= 0:
         return []
     is_multi = bool(cam_timeline and cam_timeline.get("is_multi"))
@@ -4013,6 +4372,25 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
 
     ball_lookup = {f: ((x, y), not interp) for f, (x, y, interp) in filled_track.items()}
     sorted_frames = sorted(ball_lookup.keys())
+    events_by_frame = defaultdict(list)
+    for ev in (events or []):
+        events_by_frame[int(ev["frame"])].append(ev)
+    _HIT_RANK = {"high": 3, "medium": 2, "low": 1}
+    if debug:
+        _n_out = sum(1 for ev in (events or []) if ev.get("type") == "bounce_out")
+        if _n_out:
+            log(f"  台面外落点事件: {_n_out}")
+
+    def _better_hit(a, b):
+        # 同一拍内 (击球冷却窗口内) 的重复检测择优; 时间上更晚的击球必然是新的
+        # 一拍, 必须替换 last_hit, 否则 last_hit 会停留在旧拍上, 导致
+        # own_side_bounce / serve_fault / out_first_landing 用错击球方。
+        if int(a.get("frame", -1)) - int(b.get("frame", -1)) >= max(3, int(round(fps * 0.16))):
+            return True
+        ra, rb = _HIT_RANK.get(a.get("hit_conf"), 0), _HIT_RANK.get(b.get("hit_conf"), 0)
+        if ra != rb:
+            return ra > rb
+        return float(a.get("racket_snorm") or 0.0) > float(b.get("racket_snorm") or 0.0)
     net_line = table_geo.get("net_line") if table_geo else None
     has_any_net = (net_line is not None) or (
         is_multi and any(g.get("net_line") is not None for g in cam_geos.values()))
@@ -4082,6 +4460,9 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
     same_half_count = 0
     last_bounce_half = None
     no_bounce_last_frame = None
+    # 待定判罚: own_side_bounce / serve_fault 先记账, 允许被后续球路推翻 (见 below)
+    pending_fault = None
+    fault_confirm_frames = max(6, int(round(fps * 0.8)))
     rallies = []
     traj_buffer = deque(maxlen=max(PRE_ROLL_FRAMES * 3, int(fps * 6)))
     idle_bounces = deque()
@@ -4093,6 +4474,117 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
             cid = int(cam_of_frame[f_i])
             if cid >= 0:
                 return cam_geos.get(cid)
+        return None
+
+    TY_HALF_MM = TABLE_LEN_M * 1000 / 2.0
+
+    def _table_side_at(f_i, x, y):
+        """用球台坐标判断球在哪一半台; 网附近 120mm 死区返回 None。"""
+        g_cur = _geo_for_frame(f_i) if is_multi else table_geo
+        if g_cur is None:
+            return None
+        txy = img_to_table(g_cur, (x, y + ball_radius))
+        if txy is None or abs(txy[1] - TY_HALF_MM) < 120.0:
+            return None
+        return 'FAR' if txy[1] < TY_HALF_MM else 'NEAR'
+
+    def _last_real_ball_side(f_end):
+        """结束帧附近最近的真实球位置属于哪一半台 (排除插值帧)。"""
+        lookback = max(1, int(round(fps * 1.2)))
+        for fr in range(int(f_end), max(first_frame - 1, int(f_end) - lookback), -1):
+            ent = ball_lookup.get(fr)
+            if ent is not None and ent[1]:
+                return _table_side_at(fr, ent[0][0], ent[0][1])
+        return None
+
+    def _consume_rally_events(f_i, min_bounce_frame=None):
+        if current_rally is None:
+            return
+        for ev in events_by_frame.get(f_i, []):
+            typ = ev.get("type")
+            if typ == "hit":
+                prev = current_rally.get("last_hit")
+                if prev is None or _better_hit(ev, prev):
+                    current_rally["last_hit"] = ev
+                if current_rally.get("first_hit") is None:
+                    current_rally["first_hit"] = ev
+            elif typ == "bounce":
+                if min_bounce_frame is not None and int(ev.get("frame", 0)) < min_bounce_frame:
+                    continue
+                b = current_rally.setdefault("bounces", [])
+                b.append(ev)
+                current_rally["bounce_seen"] = True
+                if len(b) > 6:
+                    current_rally["bounces"] = b[-6:]
+
+    def _point_loss_now(f_i):
+        """在线丢分检查: 命中「出界首落点 / 落回击球方半台 / 发球自己半台双跳」时立即结束回合。"""
+        if current_rally is None:
+            return None
+        last_hit = current_rally.get("last_hit") or {}
+        h_side = last_hit.get("hit_side")
+        h_conf = last_hit.get("hit_conf")
+        if h_side not in ("FAR", "NEAR") or h_conf not in ("high", "medium"):
+            return None
+        h_frame = int(last_hit.get("frame", -1))
+        # 只用「回合真正开始之后」的落点: 开回合时回看 pre-roll 带进来的旧落点
+        # 属于上一次交换, 不能拿来判本轮的发球/还击失误。
+        floor = int(current_rally.get("bounce_floor", -10 ** 9))
+        bounces = [b for b in (current_rally.get("bounces") or [])
+                   if int(b.get("frame", -1)) >= floor]
+        post = [b for b in bounces if int(b.get("frame", -1)) > h_frame]
+        first_hit = current_rally.get("first_hit") or {}
+        first_hit_frame = int(first_hit.get("frame", -1))
+        first_bounce_frame = int(bounces[0].get("frame", -1)) if bounces else -1
+        # 发球击球必须发生在回合第一跳之前; 否则只是接发/还击
+        serve_like = (first_hit_frame == h_frame and first_bounce_frame > 0
+                      and h_frame <= first_bounce_frame + 1)
+
+        # 1) 击球后第一次落点在球台（含容错）外
+        for ev in events_by_frame.get(f_i, []):
+            if ev.get("type") != "bounce_out":
+                continue
+            ef = int(ev.get("frame", f_i))
+            prior = [b for b in post
+                     if int(b.get("frame", -1)) < ef
+                     and b.get("adopted") in ("strict", "edge")]
+            if not prior:
+                return ("out_first_landing", _opposite_side(h_side))
+            if serve_like:
+                own = [b for b in post if b.get("half") == h_side
+                       and b.get("adopted") in ("strict", "edge")]
+                good = [b for b in post if b.get("half") != h_side
+                        and b.get("adopted") in ("strict", "edge")]
+                # 发球先落自己半台、之后直接出界: 发球失误
+                if own and not good:
+                    return ("serve_fault", _opposite_side(h_side))
+
+        # 2) 台面落点: 只看击球后的第一次落点
+        all_b = bounces
+        # 同半台连续两次落点必须由「当前帧这一跳」触发; 否则回合开回合时
+        # 回看 pre-roll 窗口带入的历史落点会凑成同半台对, 误杀还在进行的回合。
+        if not any(int(b.get("frame", -1)) == int(f_i) for b in all_b):
+            return None
+        # 同半台连续两次落点 (任意半台, 不依赖最后一拍): 该半台球员没接到
+        if (len(all_b) >= 2
+                and all_b[-1].get("half") == all_b[-2].get("half")
+                and int(all_b[-1].get("frame", 0)) - int(all_b[-2].get("frame", 0))
+                <= int(round(fps * 3.0))):
+            fail_side = all_b[-1].get("half")
+            if fail_side in ("FAR", "NEAR"):
+                return ("same_half_double", _opposite_side(fail_side))
+        first_b = post[0] if post else None
+        if serve_like:
+            # 发球: 第一跳允许自己半台; 前两跳都在自己半台 = 发球失误
+            if (len(post) >= 2
+                    and post[0].get("half") == h_side
+                    and post[1].get("half") == h_side):
+                return ("serve_fault", _opposite_side(h_side))
+        else:
+            # 普通还击: 只有「击球后的第一落点」在自己半台才是失误;
+            # 后续落到自己半台的球是对方还击后的正常回球, 不能据此结束回合。
+            if first_b is not None and first_b.get("half") == h_side:
+                return ("own_side_bounce", _opposite_side(h_side))
         return None
 
     def _ball_side(x, y, f_i=None, deadband=0.0):
@@ -4144,6 +4636,7 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
             last_cut_frame = frame_idx
             out_of_table_run = 0
             same_half_count, last_bounce_half = 0, None
+            pending_fault = None
             traj_buffer.clear()
             if idle_bounces:
                 # 若切镜前刚完成发球第一跳, 将其半台标记转为跨镜通配符 'PRE_CUT', 使切回全景后的接发球第二跳仍能正常触发回合开始
@@ -4219,14 +4712,25 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 rally_num += 1
                 current_rally = {"start_frame": rally_start, "end_frame": frame_idx,
                                  "crossed_net": True, "start_reason": start_reason or "unknown",
-                                 "bounce_seen": (start_reason == "bounce_pair") or (not bounce_halves)}
+                                 "bounce_seen": (start_reason == "bounce_pair") or (not bounce_halves),
+                                 "bounce_floor": (rally_start if start_reason == "bounce_pair"
+                                                  else frame_idx),
+                                 "last_hit": None, "first_hit": None,
+                                 "bounces": [], "end_ball_side": None}
                 rally_state = RallyState.IN_PLAY
                 slow_run_frames = out_of_table_run = 0
                 same_half_count, last_bounce_half = 0, None
+                pending_fault = None
                 no_bounce_last_frame = frame_idx
                 idle_bounces.clear()
                 while traj_buffer and traj_buffer[0][0] < rally_start:
                     traj_buffer.popleft()
+                # 回看开回合前的击球/落点 (发球击球与发球第一跳通常在 rally_start 之前)
+                lookback = max(1, int(round(fps * 1.6)))
+                prev_end = rallies[-1]["end_frame"] if rallies else -1
+                search_start = max(0, rally_start - lookback, prev_end + 1)
+                for fr in range(search_start, frame_idx + 1):
+                    _consume_rally_events(fr, min_bounce_frame=rally_start)
                 if debug:
                     log(f"  回合开始[{current_rally['start_reason']}] @ {rally_start} "
                         f"(触发帧 {frame_idx})")
@@ -4237,6 +4741,58 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
         elif rally_state == RallyState.IN_PLAY:
             if current_rally is None:
                 continue
+            _consume_rally_events(frame_idx)
+            point_loss_end_f = frame_idx
+            # —— 待定判罚复核 —— 记下 own_side_bounce / serve_fault 后不立即结束:
+            # 若随后出现"新击球"或"落到对方半台", 说明这一拍其实过网了, 撤销判罚;
+            # 0.8s 内没有反证才真正结束 (回填到判罚帧)。
+            if pending_fault is not None:
+                pf = pending_fault
+                cancelled = False
+                for ev in events_by_frame.get(frame_idx, []):
+                    ef = int(ev.get("frame", frame_idx))
+                    if ef <= pf["frame"]:
+                        continue
+                    if ev.get("type") == "hit":
+                        cancelled = True
+                    elif (ev.get("type") == "bounce"
+                          and ev.get("half") == _opposite_side(pf["hit_side"])):
+                        cancelled = True
+                if cancelled:
+                    if debug:
+                        log(f"  ↩️ 撤销待定判罚[{pf['reason']}] @{pf['frame']}: "
+                            f"之后又出现新击球/球落到对方半台")
+                    pending_fault = None
+                elif frame_idx - pf["frame"] >= fault_confirm_frames:
+                    if debug:
+                        log(f"  ✅ 确认判罚[{pf['reason']}] @{pf['frame']} "
+                            f"({fault_confirm_frames} 帧内无反证)")
+                    point_loss = (pf["reason"], None)
+                    point_loss_end_f = pf["frame"]
+                    pending_fault = None
+                else:
+                    point_loss = None
+            else:
+                point_loss = _point_loss_now(frame_idx)
+            if (point_loss is not None and point_loss[0] in ("own_side_bounce", "serve_fault")
+                    and point_loss_end_f == frame_idx):
+                _lh = current_rally.get("last_hit", {}) or {}
+                pending_fault = {"reason": point_loss[0], "frame": frame_idx,
+                                 "hit_side": _lh.get("hit_side")}
+                if debug:
+                    log(f"  ⏳ 待定判罚[{point_loss[0]}] @ {frame_idx} "
+                        f"(last_hit {(current_rally.get('last_hit') or {}).get('frame')} "
+                        f"side={_lh.get('hit_side')}, 落点 "
+                        f"{[(b.get('frame'), b.get('half')) for b in current_rally.get('bounces', [])]}, "
+                        f"等 {fault_confirm_frames} 帧复核)")
+                point_loss = None
+            if point_loss is not None and debug:
+                _lh = current_rally.get("last_hit", {}) or {}
+                log(f"  ⚡ 立即结束[{point_loss[0]}] @ {frame_idx} "
+                    f"(last_hit {_lh.get('frame')} side={_lh.get('hit_side')} "
+                    f"conf={_lh.get('hit_conf')} slot={_lh.get('slot')} "
+                    f"pxy={_lh.get('player_table_xy')}, "
+                    f"落点 {[(b.get('frame'), b.get('half'), b.get('adopted')) for b in current_rally.get('bounces', [])]})")
             if entry is not None:
                 current_rally["end_frame"] = frame_idx
                 if prev_side is not None and side is not None and side != prev_side:
@@ -4273,7 +4829,7 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 if sh_idx >= 0 and shots_list[sh_idx]["cam_id"] is None:
                     if missing_ball_frames >= CLOSEUP_END_WAIT:
                         end_by_closeup = True
-            # 落点状态机: ① 同半台连续落点 3 次 → 结束; ② 球台连续无新落点超时 → 结束
+            # 落点状态机: ① 同半台连续落点 2 次 → 结束; ② 球台连续无新落点超时 → 结束
             end_by_same_half = False
             end_by_no_bounce = False
             if entry is not None:
@@ -4285,16 +4841,30 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                         same_half_count += 1
                     else:
                         same_half_count, last_bounce_half = 1, bh
-                    if same_half_count >= 3:
+                    if same_half_count >= 2:
+                        if debug:
+                            log(f"  同半台两跳 @{frame_idx} half={bh} count={same_half_count}")
                         end_by_same_half = True
             # 无落点超时不依赖球是否被检测到: 球丢失(漏检/出画)期间同样计时
             if (bounce_halves and no_bounce_last_frame is not None and
                     frame_idx - no_bounce_last_frame >= NO_BOUNCE_FRAMES):
                 end_by_no_bounce = True
             if (end_by_lost or end_by_slow or end_by_out or end_by_same_half
-                    or end_by_no_bounce or end_by_closeup):
-                if end_by_same_half:
-                    end_reason = "three_same_half"
+                    or end_by_no_bounce or end_by_closeup or point_loss is not None):
+                # 待定判罚还没被推翻就赶上别的结束条件 (如球丢失): 以判罚为准
+                pf_used = None
+                if point_loss is None and pending_fault is not None:
+                    pf_used = pending_fault
+                    pending_fault = None
+                    if debug:
+                        log(f"  ⏳ 回合因其他原因结束, 采用待定判罚[{pf_used['reason']}] "
+                            f"@{pf_used['frame']}")
+                if pf_used is not None:
+                    end_reason = pf_used["reason"]
+                elif point_loss is not None:
+                    end_reason = point_loss[0]
+                elif end_by_same_half:
+                    end_reason = "same_half_double"
                 elif end_by_closeup:
                     end_reason = "camera_cut_closeup"
                 elif end_by_no_bounce:
@@ -4305,7 +4875,11 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                     end_reason = "ball_lost"
                 else:
                     end_reason = "ball_too_slow"
-                if end_by_same_half:
+                if pf_used is not None:
+                    end_f = pf_used["frame"]
+                elif point_loss is not None:
+                    end_f = point_loss_end_f
+                elif end_by_same_half:
                     end_f = frame_idx
                 elif end_by_closeup:
                     end_f = current_rally["start_frame"]
@@ -4335,6 +4909,7 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 current_rally["end_frame"] = end_f
                 current_rally["end"] = end_f / fps
                 current_rally["start"] = current_rally["start_frame"] / fps
+                current_rally["end_ball_side"] = _last_real_ball_side(end_f)
                 _finalize_rally(rallies, current_rally, end_reason, rally_min_duration)
                 rally_state = RallyState.IDLE
                 current_rally = None
@@ -4347,11 +4922,12 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
     if rally_state == RallyState.IN_PLAY and current_rally is not None:
         current_rally["start"] = current_rally["start_frame"] / fps
         current_rally["end"] = current_rally["end_frame"] / fps
+        current_rally["end_ball_side"] = _last_real_ball_side(current_rally["end_frame"])
         _finalize_rally(rallies, current_rally, "video_end", rally_min_duration)
     if debug:
         log(f"  回合检测 (跨网+球速+出台): {len(rallies)} 个回合")
         for ri, r in enumerate(rallies):
-            log(f"    回合{ri}: [{r['start_frame']}-{r['end_frame']}] "
+            log(f"    回合#{r.get('rally_no', ri + 1)}: [{r['start_frame']}-{r['end_frame']}] "
                 f"{r['duration']}s 起点={r.get('start_reason', '?')} "
                 f"结束原因={r['ended_reason']}")
     return rallies
@@ -4473,6 +5049,29 @@ def _rally_avg_speeds_px(rallies, ball_speed_table):
         out.append((float(slice_sp[mask].mean()) if mask.any() else 0.0, r))
     out.sort(key=lambda x: x[0], reverse=True)
     return out
+
+
+def rally_number_map(rallies):
+    """回合起始帧 → 1-based 回合序号 (按开始时间排序), 供片段日志对照。"""
+    ordered = sorted(rallies or [], key=lambda x: int(x.get("start_frame", 0)))
+    return {int(r.get("start_frame", -1)): int(r.get("rally_no") or i + 1)
+            for i, r in enumerate(ordered)}
+
+
+def _fmt_rally_nos(nums):
+    """把回合序号列表压成紧凑区间文本: [1,2,3,5] → '1-3,5'。"""
+    nums = sorted(set(int(n) for n in nums if n))
+    if not nums:
+        return "?"
+    parts, start, prev = [], nums[0], nums[0]
+    for n in nums[1:]:
+        if n == prev + 1:
+            prev = n
+            continue
+        parts.append(f"{start}-{prev}" if prev > start else str(start))
+        start = prev = n
+    parts.append(f"{start}-{prev}" if prev > start else str(start))
+    return ",".join(parts)
 
 
 def build_segments(rallies, fps, total_frames, args, bounce_halves=None,
@@ -4693,7 +5292,7 @@ class MiniTable:
         self.y0 = self.margin
         self.sx = self.w / self._x_max
         self.sy = self.h / self._y_max
-        self._bg_classic = np.full((self.h, self.w, 3), (60, 90, 60), dtype=np.uint8)
+        self._bg_classic = np.full((self.h, self.w, 3), _HUD["table"], dtype=np.uint8)
 
         # 2) 战术雷达外扩沙盘布局 (show_radar=True: 上下左右留出球员跑动区)
         self.rad_h = max(84, int(frame_h * 0.35))
@@ -4708,8 +5307,8 @@ class MiniTable:
         self.rad_ty0 = self.rad_y0 + self.rad_pad_y
         self.rad_sx = self.rad_tw / self._x_max
         self.rad_sy = self.rad_th / self._y_max
-        self._bg_apron = np.full((self.rad_h, self.rad_w, 3), (34, 44, 56), dtype=np.uint8)
-        self._bg_rad_tbl = np.full((self.rad_th, self.rad_tw, 3), (62, 96, 64), dtype=np.uint8)
+        self._bg_apron = np.full((self.rad_h, self.rad_w, 3), _HUD["apron"], dtype=np.uint8)
+        self._bg_rad_tbl = np.full((self.rad_th, self.rad_tw, 3), _HUD["table"], dtype=np.uint8)
 
         self._breadcrumbs = {0: deque(maxlen=18), 1: deque(maxlen=18)}
 
@@ -4736,54 +5335,71 @@ class MiniTable:
             return px, py
         return int(round(self.x0 + X * self.sx)), int(round(self.y0 + Y * self.sy))
 
+    def _draw_score(self, frame, text, x, y_center, color, fs, align="right"):
+        """在面板内绘制比分, 带黑色描边保证可读性。"""
+        th = max(1, int(round(1.8 * self.ui_scale)))
+        (tw, tht), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, fs, th)
+        px = int(x - tw) if align == "right" else int(x - tw * 0.5)
+        py = int(y_center + tht * 0.5)
+        cv2.putText(frame, text, (px, py), cv2.FONT_HERSHEY_SIMPLEX,
+                    fs, _HUD["panel_bg"], th + 2, cv2.LINE_AA)
+        cv2.putText(frame, text, (px, py), cv2.FONT_HERSHEY_SIMPLEX,
+                    fs, color, th, cv2.LINE_AA)
+
     def draw(self, frame, current_rally_points, show_landings=True,
-             show_radar=False, frame_players=None):
+             show_radar=False, frame_players=None,
+             score_far=None, score_near=None):
         """绘制迷你球台/雷达面板, 返回面板最底部像素 Y 坐标 (供下方连击面板排版对齐)。"""
         us = self.ui_scale
         if not show_radar:
             x0, y0, tw, th = self.x0, self.y0, self.w, self.h
             roi = frame[y0:y0 + th, x0:x0 + tw]
-            cv2.addWeighted(self._bg_classic, 0.55, roi, 0.45, 0, roi)
+            cv2.addWeighted(self._bg_classic, 0.64, roi, 0.36, 0, roi)
             box_bottom = y0 + th
             box_x0, box_w = x0, tw
             header_txt = "TABLE"
         else:
             px0, py0, pw, ph = self.rad_x0, self.rad_y0, self.rad_w, self.rad_h
             roi_ap = frame[py0:py0 + ph, px0:px0 + pw]
-            cv2.addWeighted(self._bg_apron, 0.58, roi_ap, 0.42, 0, roi_ap)
-            cv2.rectangle(frame, (px0, py0), (px0 + pw, py0 + ph), (130, 155, 185), 1, cv2.LINE_AA)
+            cv2.addWeighted(self._bg_apron, 0.68, roi_ap, 0.32, 0, roi_ap)
+            cv2.rectangle(frame, (px0, py0), (px0 + pw, py0 + ph), _HUD["panel_border"], 1, cv2.LINE_AA)
 
             x0, y0, tw, th = self.rad_tx0, self.rad_ty0, self.rad_tw, self.rad_th
             roi_t = frame[y0:y0 + th, x0:x0 + tw]
-            cv2.addWeighted(self._bg_rad_tbl, 0.65, roi_t, 0.35, 0, roi_t)
+            cv2.addWeighted(self._bg_rad_tbl, 0.74, roi_t, 0.26, 0, roi_t)
+            # 比分留白区与球台之间的细分隔线
+            cv2.line(frame, (px0 + 6, y0 - 4), (px0 + pw - 6, y0 - 4),
+                     _HUD["line_soft"], 1, cv2.LINE_AA)
+            cv2.line(frame, (px0 + 6, y0 + th + 4), (px0 + pw - 6, y0 + th + 4),
+                     _HUD["line_soft"], 1, cv2.LINE_AA)
             # 远近台分区辅助淡线
             mid_ap_y = y0 + th // 2
             cv2.line(frame, (px0 + 4, mid_ap_y), (x0 - 3, mid_ap_y), (95, 115, 140), 1, cv2.LINE_AA)
             cv2.line(frame, (x0 + tw + 3, mid_ap_y), (px0 + pw - 4, mid_ap_y), (95, 115, 140), 1, cv2.LINE_AA)
             box_bottom = py0 + ph
             box_x0, box_w = px0, pw
-            header_txt = "TACTICAL RADAR"
+            header_txt = "RADAR"
 
         # 绘制标准球台边线、中线与球网
-        cv2.rectangle(frame, (x0, y0), (x0 + tw, y0 + th), (245, 245, 245), max(1, int(round(2 * us))))
+        cv2.rectangle(frame, (x0, y0), (x0 + tw, y0 + th), _HUD["line"], max(1, int(round(2 * us))))
         midy = y0 + th // 2
-        cv2.line(frame, (x0, midy), (x0 + tw, midy), (255, 255, 255), max(1, int(round(2 * us))))
+        cv2.line(frame, (x0, midy), (x0 + tw, midy), _HUD["line"], max(1, int(round(2 * us))))
         dash_len = max(4, tw // 12)
         for dx in range(0, tw, dash_len * 2):
             xs = x0 + dx
             xe = min(x0 + dx + dash_len, x0 + tw)
-            cv2.line(frame, (xs, midy), (xe, midy), (180, 220, 255), 1)
+            cv2.line(frame, (xs, midy), (xe, midy), _HUD["net"], 1)
         midx = x0 + tw // 2
-        cv2.line(frame, (midx, y0), (midx, y0 + th), (195, 195, 195), 1)
+        cv2.line(frame, (midx, y0), (midx, y0 + th), _HUD["line_soft"], 1)
 
         f_sm = 0.30 * us
         cv2.putText(frame, "FAR", (x0 + 3, y0 + int(12 * us)),
-                    cv2.FONT_HERSHEY_SIMPLEX, f_sm, (205, 210, 215), 1, cv2.LINE_AA)
+                    cv2.FONT_HERSHEY_SIMPLEX, f_sm, _HUD["label"], 1, cv2.LINE_AA)
         cv2.putText(frame, "NEAR", (x0 + 3, y0 + th - max(3, int(4 * us))),
-                    cv2.FONT_HERSHEY_SIMPLEX, f_sm, (205, 210, 215), 1, cv2.LINE_AA)
+                    cv2.FONT_HERSHEY_SIMPLEX, f_sm, _HUD["label"], 1, cv2.LINE_AA)
         if not show_radar:
             cv2.putText(frame, "NET", (min(self.frame_w - 24, x0 + tw + 3), midy + 4),
-                        cv2.FONT_HERSHEY_SIMPLEX, f_sm, (180, 220, 255), 1, cv2.LINE_AA)
+                        cv2.FONT_HERSHEY_SIMPLEX, f_sm, _HUD["net"], 1, cv2.LINE_AA)
 
         # 战术雷达层: 球员跑动尾迹 + 击球至落点战术虚线 + 双方球员站位与朝向弧
         mpts = []
@@ -4796,7 +5412,7 @@ class MiniTable:
                     last_lp = lp
 
         if show_radar:
-            slot_colors = {0: (255, 215, 75), 1: (85, 170, 255)}  # FAR 冰蓝青 / NEAR 暖琥珀
+            slot_colors = {0: _HUD["player0"], 1: _HUD["player1"]}  # 玩家 0 暖金 / 玩家 1 冷青
             cur_radar_pts = {}
             if frame_players:
                 for slot in (0, 1):
@@ -4814,7 +5430,7 @@ class MiniTable:
                     base_c = slot_colors[slot]
                     for bi in range(1, len(bc)):
                         u_b = bi / len(bc)
-                        c_b = _lerp_color((55, 68, 82), base_c, 0.25 + 0.55 * u_b)
+                        c_b = _lerp_color(_HUD["apron"], base_c, 0.25 + 0.55 * u_b)
                         cv2.line(frame, bc[bi - 1], bc[bi], c_b, max(1, int(round(1.5 * us))), cv2.LINE_AA)
 
             # 最新一板的「击球站位 → 台面落点」战术路线
@@ -4823,10 +5439,10 @@ class MiniTable:
                 if htxy is not None:
                     hpt = self._map_table_pt(htxy, radar=True, clamp_to_table=False)
                     if hpt is not None:
-                        cv2.line(frame, hpt, mpts[-1], (150, 245, 255), 1, cv2.LINE_AA)
+                        cv2.line(frame, hpt, mpts[-1], _HUD["landing_line"], 1, cv2.LINE_AA)
 
             # 绘制对阵双主球员圆点与朝向扇弧
-            pr_rad = max(4, int(round(5.0 * us)))
+            pr_rad = max(4, int(round(5.5 * us)))
             arc_rad = pr_rad + max(3, int(round(3.5 * us)))
             for slot in (0, 1):
                 if slot in cur_radar_pts:
@@ -4839,28 +5455,59 @@ class MiniTable:
                 col_p = slot_colors[slot]
                 cv2.ellipse(frame, rpt, (arc_rad, arc_rad), 0.0,
                             fdeg - 42.0, fdeg + 42.0, col_p, max(1, int(round(1.6 * us))), cv2.LINE_AA)
-                cv2.circle(frame, rpt, pr_rad + 1, (20, 24, 30), -1, cv2.LINE_AA)
+                cv2.circle(frame, rpt, pr_rad + 1, _HUD["panel_bg"], -1, cv2.LINE_AA)
                 cv2.circle(frame, rpt, pr_rad, col_p, -1, cv2.LINE_AA)
-                cv2.circle(frame, rpt, max(1, pr_rad // 2), (255, 255, 255), -1, cv2.LINE_AA)
+                cv2.circle(frame, rpt, max(1, pr_rad // 3), _HUD["line"], -1, cv2.LINE_AA)
 
         # 绘制落点连线与落点高亮
         if show_landings and mpts:
             for i in range(1, len(mpts)):
-                cv2.line(frame, mpts[i - 1], mpts[i], (0, 180, 255), max(1, int(round(1.2 * us))), cv2.LINE_AA)
+                cv2.line(frame, mpts[i - 1], mpts[i], _HUD["landing_line"],
+                         max(1, int(round(1.2 * us))), cv2.LINE_AA)
             r_old = max(3, int(round(4.8 * us)))
             r_cur = max(5, int(round(6.8 * us)))
             for i, mp in enumerate(mpts):
                 if i == len(mpts) - 1:
-                    cv2.circle(frame, mp, r_cur, (0, 255, 255), -1, cv2.LINE_AA)
-                    cv2.circle(frame, mp, r_cur + 1, (0, 0, 0), 1, cv2.LINE_AA)
+                    cv2.circle(frame, mp, r_cur, _HUD["landing_new"], -1, cv2.LINE_AA)
+                    cv2.circle(frame, mp, r_cur + 1, _HUD["panel_bg"], 1, cv2.LINE_AA)
                 else:
-                    cv2.circle(frame, mp, r_old, (0, 215, 255), -1, cv2.LINE_AA)
-                    cv2.circle(frame, mp, r_old + 1, (0, 0, 0), 1, cv2.LINE_AA)
+                    cv2.circle(frame, mp, r_old, _HUD["landing_old"], -1, cv2.LINE_AA)
+                    cv2.circle(frame, mp, r_old + 1, _HUD["panel_bg"], 1, cv2.LINE_AA)
 
-        hdr_scale = 0.40 * us
-        hdr_y = max(int(12 * us), (self.rad_y0 if show_radar else self.y0) - max(4, int(5 * us)))
-        cv2.putText(frame, header_txt, (box_x0, hdr_y),
-                    cv2.FONT_HERSHEY_SIMPLEX, hdr_scale, (235, 242, 250), 1, cv2.LINE_AA)
+        # 迷你球台上/下比分: 上方 = FAR 半台, 下方 = NEAR 半台 (最后绘制, 避免被雷达点覆盖)
+        if score_far is not None or score_near is not None:
+            if show_radar:
+                sc_fs = 1.05 * us
+                cx = px0 + pw * 0.5
+                if score_far is not None:
+                    self._draw_score(frame, str(score_far), cx, (py0 + y0) * 0.5,
+                                     _HUD["score_far"], sc_fs, align="center")
+                if score_near is not None:
+                    self._draw_score(frame, str(score_near), cx,
+                                     (y0 + th + py0 + ph) * 0.5,
+                                     _HUD["score_near"], sc_fs, align="center")
+            else:
+                sc_fs = 0.62 * us
+                if score_far is not None:
+                    self._draw_score(frame, str(score_far), x0 + tw - 3,
+                                     y0 + max(10, int(14 * us)), _HUD["score_far"], sc_fs)
+                if score_near is not None:
+                    self._draw_score(frame, str(score_near), x0 + tw - 3,
+                                     y0 + th - max(9, int(12 * us)), _HUD["score_near"], sc_fs)
+
+        hdr_scale = 0.38 * us
+        if show_radar:
+            hdr_x = px0 + max(4, int(5 * us))
+            hdr_y = py0 + int(15 * us)
+        else:
+            hdr_x = box_x0
+            hdr_y = max(int(12 * us), self.y0 - max(4, int(5 * us)))
+            (hdr_tw, hdr_th), _ = cv2.getTextSize(
+                header_txt, cv2.FONT_HERSHEY_SIMPLEX, hdr_scale, 1)
+            cv2.rectangle(frame, (hdr_x - 3, hdr_y - hdr_th - 3),
+                          (hdr_x + hdr_tw + 3, hdr_y + 3), _HUD["panel_bg"], -1)
+        cv2.putText(frame, header_txt, (hdr_x, hdr_y),
+                    cv2.FONT_HERSHEY_SIMPLEX, hdr_scale, _HUD["header"], 1, cv2.LINE_AA)
 
         cur_bottom = box_bottom
         if show_landings and current_rally_points:
@@ -4873,9 +5520,9 @@ class MiniTable:
                 sx_t = box_x0 + box_w - tw_s - 2
                 sy_t = box_bottom + th_s + max(4, int(5 * us))
                 cv2.putText(frame, speed_text, (sx_t, sy_t),
-                            cv2.FONT_HERSHEY_SIMPLEX, sp_fs, (0, 0, 0), sp_th + 2, cv2.LINE_AA)
+                            cv2.FONT_HERSHEY_SIMPLEX, sp_fs, _HUD["panel_bg"], sp_th + 2, cv2.LINE_AA)
                 cv2.putText(frame, speed_text, (sx_t, sy_t),
-                            cv2.FONT_HERSHEY_SIMPLEX, sp_fs, (0, 255, 255), sp_th, cv2.LINE_AA)
+                            cv2.FONT_HERSHEY_SIMPLEX, sp_fs, _HUD["speed"], sp_th, cv2.LINE_AA)
                 cur_bottom = sy_t + max(2, int(3 * us))
         return cur_bottom
 
@@ -4909,7 +5556,7 @@ class RallyCounterBadge:
             self._pop_t -= 1
 
         is_long = (shot_count >= 8)
-        num_col = (60, 215, 255) if is_long else (255, 235, 90)
+        num_col = _HUD["badge_aqua"] if is_long else _HUD["badge_gold"]
         lbl_txt = "SHOTS"
         num_txt = str(int(shot_count))
         fs_num = 0.62 * us * pop_boost
@@ -4939,16 +5586,16 @@ class RallyCounterBadge:
             return
 
         roi = frame[y0:y1, x0:x1]
-        bg = np.full_like(roi, (26, 34, 46))
-        cv2.addWeighted(bg, 0.62, roi, 0.38, 0, roi)
-        b_col = (70, 195, 245) if is_long else (130, 155, 185)
+        bg = np.full_like(roi, _HUD["badge_bg"])
+        cv2.addWeighted(bg, 0.68, roi, 0.32, 0, roi)
+        b_col = _HUD["badge_aqua"] if is_long else _HUD["badge_border"]
         cv2.rectangle(frame, (x0, y0), (x1 - 1, y1 - 1), b_col, 1, cv2.LINE_AA)
 
         base_y1 = y0 + pad_y + row1_h
         lx = x1 - pad_x - nw - gap_x - lw
         nx = x1 - pad_x - nw
         cv2.putText(frame, lbl_txt, (lx, base_y1 - max(1, (row1_h - lh) // 3)),
-                    cv2.FONT_HERSHEY_SIMPLEX, fs_lbl, (195, 210, 230), 1, cv2.LINE_AA)
+                    cv2.FONT_HERSHEY_SIMPLEX, fs_lbl, _HUD["badge_label"], 1, cv2.LINE_AA)
         cv2.putText(frame, num_txt, (nx, base_y1),
                     cv2.FONT_HERSHEY_SIMPLEX, fs_num, num_col, th_num, cv2.LINE_AA)
 
@@ -4956,7 +5603,7 @@ class RallyCounterBadge:
             py_pk = y1 - pad_y
             px_pk = x1 - pad_x - pw_t
             cv2.putText(frame, peak_txt, (px_pk, py_pk),
-                        cv2.FONT_HERSHEY_SIMPLEX, fs_pk, (175, 225, 245), 1, cv2.LINE_AA)
+                        cv2.FONT_HERSHEY_SIMPLEX, fs_pk, _HUD["badge_peak"], 1, cv2.LINE_AA)
 
 
 class ParticleSystem:
@@ -5301,7 +5948,7 @@ def smooth_trail(points):
 def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
            in_w, in_h, fps, total_frames, ball_speed_table, pr_data=None,
            prepend_segments=None, prepend_rally_starts_by_seg=None,
-           black_gap_sec=1.0, cut_frames=None, cam_timeline=None):
+           black_gap_sec=1.0, cut_frames=None, cam_timeline=None, rallies=None):
     out_h = args.output_height or in_h
     out_w = int(round(in_w * out_h / in_h))
     if out_w % 2:
@@ -5343,7 +5990,8 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
         if ev["type"] == "bounce":
             landing_all.append(ev)
 
-    kmh_vals = [ev["speed_kmh"] for ev in events_sorted if ev.get("speed_kmh")]
+    kmh_vals = [ev["speed_kmh"] for ev in events_sorted
+                if ev.get("speed_kmh") and ev.get("type") in ("hit", "bounce")]
     kmh_p95 = 1.0
     if kmh_vals:
         kmh_vals_sorted = sorted(kmh_vals)
@@ -5360,6 +6008,8 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
     scaled_ev_by_frame = defaultdict(list)
     for f, evs in ev_by_frame.items():
         for ev in evs:
+            if ev.get("type") not in ("hit", "bounce"):
+                continue
             dx = ev.get("dir_x")
             dy = ev.get("dir_y")
             scaled_ev_by_frame[f].append({
@@ -5518,7 +6168,24 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
             use_foot_dust = ("foot_dust" in fx_set)
             use_mini_table = ("mini_table" in fx_set)
             use_mini_radar = ("mini_radar" in fx_set)
+            use_score = ("score" in fx_set)
             use_rally_counter = ("rally_counter" in fx_set)
+
+            score_rallies = sorted(
+                [r for r in (rallies or []) if r.get("score_start")],
+                key=lambda r: int(r.get("start_frame", 0)))
+            score_starts = [int(r.get("start_frame", 0)) for r in score_rallies]
+
+            def _score_at_frame(f_i):
+                idx = bisect.bisect_right(score_starts, f_i) - 1
+                if idx < 0 or not score_rallies:
+                    return 0, 0
+                r = score_rallies[idx]
+                sc = (r.get("score_end")
+                      if f_i >= int(r.get("end_frame", r.get("start_frame", 0)))
+                      else r.get("score_start"))
+                sc = sc or {"FAR": 0, "NEAR": 0}
+                return int(sc.get("FAR", 0)), int(sc.get("NEAR", 0))
 
             for idx_seg, (s_f, e_f) in enumerate(seg_list):
                 cap.set(cv2.CAP_PROP_POS_FRAMES, s_f)
@@ -5607,7 +6274,7 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
                                 if use_dust:
                                     particles.emit(sev["x"], sev["y"], n=22,
                                                    kind="bounce", speed_norm=snorm)
-                            else:
+                            elif sev["type"] == "hit":
                                 if use_hit_impact:
                                     dvec = sev["dir_vec"]
                                     particles.emit(
@@ -5638,11 +6305,16 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
 
                     hud_bottom_y = None
                     if use_mini_table or use_mini_radar:
+                        if use_score:
+                            score_far, score_near = _score_at_frame(f)
+                        else:
+                            score_far, score_near = None, None
                         hud_bottom_y = mini.draw(
                             frame, cur_lp_so_far,
                             show_landings=use_mini_table,
                             show_radar=use_mini_radar,
-                            frame_players=frame_players)
+                            frame_players=frame_players,
+                            score_far=score_far, score_near=score_near)
 
                     if use_rally_counter and shot_groups:
                         while sg_idx + 1 < len(shot_groups) and f >= shot_groups[sg_idx + 1][0]:
@@ -5852,6 +6524,9 @@ def main():
 
     log("📖 读取检测日志 ...")
     frames = load_detections(args.raw_detections)
+    ball_radius, radius_samples = estimate_ball_radius(frames)
+    if args.debug:
+        log(f"统一球半径: {ball_radius:.1f}px (样本 {radius_samples})")
     log(f"   {len(frames)} 条帧记录")
 
     cam_timeline = detect_camera_timeline(frames, total_frames, (in_h, in_w), fps, args)
@@ -5863,7 +6538,8 @@ def main():
         table_geo = extract_table_geometry(
             frames, (in_h, in_w), debug=args.debug,
             corridor_margin=args.corridor_margin, corridor_extend=args.corridor_extend,
-            center_dist_ratio=args.center_dist_ratio)
+            center_dist_ratio=args.center_dist_ratio,
+            table_conf=getattr(args, "table_conf", 0.48))
         geo_rebuilt = bool(table_geo.get("rebuilt")) if table_geo else False
         net_center_x_hint = (_get_net_center_x(frames)
                              if (table_geo is None or table_geo.get("net_line") is None) else None)
@@ -5900,7 +6576,7 @@ def main():
         log(f"   主轨迹净化后点数: {len(main_track)}")
 
         log("🧩 分段重力抛物线平滑 + 物理弹道补帧 ...")
-        filled = interpolate_track(
+        filled, bounce_hints = interpolate_track(
             main_track, fps, in_w, in_h, debug=args.debug,
             table_geo=table_geo, g_frame=g_frame, smooth=(not args.no_track_smooth))
 
@@ -5913,7 +6589,9 @@ def main():
         events, hl_bounce_halves = detect_bounce_events(
             filled, table_geo, fps, table_edge_tol=args.table_edge_tol,
             racket_by_frame=pr_data["racket_by_frame"],
-            players_by_frame=pr_data["players_by_frame"])
+            players_by_frame=pr_data["players_by_frame"],
+            bounce_hints=bounce_hints, debug=args.debug,
+            ball_radius=ball_radius)
         rallies = detect_rallies(filled, fps, total_frames, args.raw_detections,
                                  table_geo=table_geo, bounce_halves=hl_bounce_halves,
                                  net_center_x_hint=net_center_x_hint,
@@ -5921,7 +6599,9 @@ def main():
                                  rally_lost_timeout=args.rally_lost_timeout,
                                  no_bounce_timeout=args.no_bounce_timeout,
                                  rally_start_mode=args.rally_start,
-                                 debug=args.debug)
+                                 debug=args.debug, events=events,
+                                 ball_radius=ball_radius)
+        assign_scores(rallies, log=log, debug=args.debug)
         cut_frames_for_render = None
     else:
         # ==================== 多机位分段几何管线 (导播切视角视频) ====================
@@ -5940,7 +6620,8 @@ def main():
 
         main_track, filled, ball_speed_table, (p50, p95), events, hl_bounce_halves = (
             run_multi_camera_track_and_events(
-                cam_timeline, ball_cands, fps, in_w, in_h, args, pr_data=pr_data))
+                cam_timeline, ball_cands, fps, in_w, in_h, args, pr_data=pr_data,
+                ball_radius=ball_radius))
         log(f"   多机位主轨迹净化后点数: {len(main_track)}, 补帧后点数: {len(filled)}")
         if args.debug:
             log(f"   归一化球速基准: p50={p50:.0f}px/s  p95={p95:.0f}px/s  (共 {len(ball_speed_table)} 帧速度)")
@@ -5954,9 +6635,19 @@ def main():
                                  no_bounce_timeout=args.no_bounce_timeout,
                                  cam_timeline=cam_timeline,
                                  rally_start_mode=args.rally_start,
-                                 debug=args.debug)
+                                 debug=args.debug, events=events,
+                                 ball_radius=ball_radius)
+        assign_scores(rallies, log=log, debug=args.debug)
         cut_frames_for_render = cam_timeline["cut_frames"]
     log(f"   回合: {len(rallies)}, 事件: {len(events)}")
+    if args.debug:
+        _src_counts = {}
+        for _e in events:
+            if _e.get("type") == "bounce":
+                _k = _e.get("source", "?")
+                _src_counts[_k] = _src_counts.get(_k, 0) + 1
+        if _src_counts:
+            log(f"   落点来源: {_src_counts}")
 
     if args.cut:
         segments, rally_starts_by_seg = build_segments(
@@ -5979,11 +6670,24 @@ def main():
         rally_starts_by_seg = {0: sorted(int(r["start_frame"]) for r in rallies)}
         log("✂️ 已关闭剪辑 (--no-cut): 整段视频加特效, 不剔除捡球/短回合片段")
 
+    rally_no = rally_number_map(rallies)
+    rally_by_start = {int(r.get("start_frame", -1)): r for r in (rallies or [])}
+
+    def _seg_rally_nos(si):
+        nums = [rally_no.get(int(f)) for f in (rally_starts_by_seg.get(si) or [])]
+        return [n for n in nums if n]
+
     total_out = sum(e - s + 1 for s, e in segments)
     log(f"✂️  有效片段: {len(segments)} 个, 共 {total_out} 帧 (~{total_out / fps:.1f}s)")
+    if segments:
+        mapping = "; ".join(
+            f"片段{si}=回合{_fmt_rally_nos(_seg_rally_nos(si))}"
+            for si in range(len(segments)))
+        log(f"🔢 片段↔回合: {mapping}")
     if args.debug:
         for si, (s, e) in enumerate(segments):
-            log(f"    片段{si}: [{s}-{e}]  内含回合起始帧={rally_starts_by_seg.get(si)}")
+            log(f"    片段{si}: [{s}-{e}] ({s / fps:.2f}s~{e / fps:.2f}s) "
+                f"回合={_fmt_rally_nos(_seg_rally_nos(si))}")
 
     # 综合球速 + 跑动 + 挥拍 + 相持板数选取精彩回合作为前置
     if args.no_highlight_prepend or not args.cut:
@@ -6000,6 +6704,17 @@ def main():
             bounce_halves=hl_bounce_halves,
             min_bounce_count=args.highlight_min_bounce_count,
             pr_data=pr_data, events=events)
+        if top_segs:
+            for si, (s, e) in enumerate(top_segs):
+                starts = top_rally_starts.get(si) or []
+                r = rally_by_start.get(int(starts[0])) if starts else None
+                if r is not None:
+                    log(f"    ★ 精彩片段{si + 1}: 回合#{r.get('rally_no')} "
+                        f"[{r['start_frame']}-{r['end_frame']}] "
+                        f"→ 输出片段[{s}-{e}] ({s / fps:.2f}s~{e / fps:.2f}s)")
+                else:
+                    log(f"    ★ 精彩片段{si + 1}: 回合#? [{s}-{e}] "
+                        f"({s / fps:.2f}s~{e / fps:.2f}s)")
 
     render(args, segments, rally_starts_by_seg, filled, events, table_geo,
            in_w, in_h, fps, total_frames, ball_speed_table, pr_data=pr_data,
@@ -6007,7 +6722,7 @@ def main():
            prepend_rally_starts_by_seg=top_rally_starts,
            black_gap_sec=args.highlight_black_gap,
            cut_frames=cut_frames_for_render,
-           cam_timeline=cam_timeline)
+           cam_timeline=cam_timeline, rallies=rallies)
     log(f"🎉 完成! 输出: {args.output}")
 
 

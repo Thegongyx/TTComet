@@ -83,6 +83,10 @@ hiddenimports = [
     "soundfile",
     "soxr",
     "huggingface_hub",
+    # 与 CLI（conda yolo26）保持一致: 有 scipy 时 track↔detection 走 hungarian，
+    # 没有则回退 greedy，会导致同一段素材回合切分不同
+    "scipy",
+    "scipy.optimize",
 ] + collect_submodules("uvicorn")
 
 # onnxruntime 的 DLL（含 DirectML.dll）默认收集不全，显式抓一遍
@@ -108,7 +112,7 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
-        "tkinter", "matplotlib", "pandas", "scipy", "IPython",
+        "tkinter", "matplotlib", "pandas", "IPython",
         "pytest", "torch", "ultralytics",     # 本工程不需要 torch 栈
     ],
     noarchive=False,

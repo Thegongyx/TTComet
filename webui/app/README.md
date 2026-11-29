@@ -36,6 +36,22 @@ webui\.venv\Scripts\python.exe webui\run_server.py
 
 浏览器会自动打开 `http://127.0.0.1:<port>/`。服务只监听回环地址，不对外网开放。
 
+### 依赖版本（必须与 CLI 对齐）
+
+`webui/.venv` 的数值依赖要和 conda `yolo26` 保持一致，否则同一份 `raw_detections.jsonl`
+会算出不同的球轨迹与回合切分。实测缺 `scipy` 时 track↔detection 关联由 hungarian
+回退成 greedy，同一段素材 75 → 78 个回合、落点 389 → 395。
+
+```powershell
+webui\.venv\Scripts\python.exe -m pip install --no-deps --force-reinstall `
+    "numpy==2.2.6" "opencv-python-headless==4.12.0.88"
+webui\.venv\Scripts\python.exe -m pip install "scipy==1.17.1"
+```
+
+- `scipy` 只用于 `scipy.optimize.linear_sum_assignment`（track↔detection 关联）；
+- 打包脚本 `webui/packaging/app.spec` 已把 `scipy` 写入 hiddenimports，并从 excludes 移除；
+- 对齐后 `--debug` 日志第一屏应出现 `[match] track↔detection 关联算法 = hungarian`。
+
 ### 输入方式（对齐 `run_pipeline.py`）
 
 - **选一个视频文件** → 单视频处理
@@ -159,6 +175,26 @@ webui\.venv\Scripts\python.exe webui\run_server.py
   本机实测 CPU 分离约 **2 倍实时**。
 - 自动检测只能找「一直亮且不随时间变化」的静态叠加，检不出半透明比分显示、滚动水印。
 - 去水印需要重编码整段源视频（不是只处理几分钟成片），46 分钟素材大约多花几分钟。
+
+### 迷你球台比分
+
+- 落点识别同时使用轨迹局部极大、窗口速度反向，以及插值 `bounce_2arc` 缺口里的台面接触点；
+  另加「后侧断开」通道（球在落点后被球拍/身体挡住，记录断开的点用进入速度单侧判断）；
+  事件带来源标记（local_peak / table_reversal / interp_contact / gap_edge），便于排查漏检；
+  同时过滤两类伪落点：补帧接缝处的弱峰、球明显高于台面时的拍面触球；
+- 在迷你球台上/下分别显示 FAR / NEAR 两半台的比分；比分是独立特效项
+  「迷你球台比分」（`score`，默认开启），可在「特效」里单独取消，迷你球台/雷达仍保留；
+- 按「最后一拍的击球方 + 该拍之后是否合法落到对方半台」推断得分方：
+  合法落台后对手没还击 → 击球方得分；落回自己半台 / 下网 / 出台 → 对手得分；
+- **明确丢分条件会立即结束回合**：击球后第一次落点在台面（含 ±80 mm 容错）外、
+  非发球落回击球方自己半台、发球后自己半台连续两跳、**同半台连续两次落点**；
+  其中「落回自己半台 / 发球失误」先记为**待定判罚**：若 0.8 s 内又出现新击球、
+  或球落到对方半台，就撤销判罚，避免把还在进行的相持误杀；
+- 判罚只用**回合真正开始之后**的落点（开回合时回看的 pre-roll 落点属于上一次交换）；
+- 采用 **11 分制**（10:10 后必须连得 2 分；领先 2 分结束一局），**每局结束双方清零**重新计算；
+- 只使用 high / medium 置信度击球与 strict / edge 落点；无法判断的回合不计分；
+- 发球擦网重发、擦边等边界情况可能误判；比分从视频中检测到的回合开始累计，
+  没有识别到完整局分时不会强行补分。
 
 ### 参数预设
 

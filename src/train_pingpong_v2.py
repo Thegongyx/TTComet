@@ -68,9 +68,9 @@ def parse_args():
     parser.add_argument("--imgsz", type=int, default=960,
                         help="训练分辨率（默认 960）")
     parser.add_argument("--workers", type=int, default=8)
-    parser.add_argument("--cache", type=str, default="disk",
+    parser.add_argument("--cache", type=str, default="ram",
                         choices=["ram", "disk", "false"],
-                        help="数据缓存（imgsz=1280 时 ram 易爆内存，默认 disk）")
+                        help="数据缓存 (ram=内存缓存, 不生成 .npy, 默认; disk=逐图写 .npy; false=不缓存)")
     parser.add_argument("--rect", action="store_true",
                         help="矩形训练（关闭 mosaic，慎用）")
     parser.add_argument("--multi-scale", action="store_true",

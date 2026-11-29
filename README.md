@@ -25,7 +25,7 @@
 
 ### 功能
 
-- 自动高光剪辑 + 球轨迹 / 落点 / 迷你球台 / 球员特效
+- 自动高光剪辑 + 球轨迹 / 落点 / 迷你球台 / 球员特效；迷你球台上/下显示实时比分（11 分制，10:10 后需连得 2 分，每局清零）
 - 可选清理：去水印（渲染特效前处理源视频）、去人声（成片后仅处理音频），默认关闭
 - 批量处理、中英双语、两档精度模型、参数预设、处理记录、在线更新
 - 不剪辑模式：保留完整时长，只加特效
@@ -128,7 +128,7 @@ A local WebUI: pick a video → automatic inference + highlight editing → play
 
 ### Features
 
-- Automatic highlight editing with ball trails, bounce markers, a mini table and player effects
+- Automatic highlight editing with ball trails, bounce markers, a mini table and player effects; live score above/below the mini table (11-point games, win by 2 — at 10:10 you must win two points in a row, reset each game)
 - Optional cleanup: watermark removal (on the source video before effects) and vocal removal (audio only, after rendering), both off by default
 - Batch processing, bilingual UI, two model tiers, presets, job history, update check
 - No-cut mode: keep the full duration and only add effects

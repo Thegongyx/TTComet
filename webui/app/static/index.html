@@ -618,10 +618,10 @@ const T = (k, vars) => window.t(k, vars);
 /* =========================================================================
  * 参数定义（文案全部走 i18n 的 p.<key>.label / .up / .dn / .note）
  * ========================================================================= */
-const FX_LEGACY_KEYS = ['trail', 'dust', 'mini_table'];
+const FX_LEGACY_KEYS = ['trail', 'dust', 'mini_table', 'score'];
 const FX_NEW_KEYS = ['hit_impact', 'mini_radar', 'foot_dust', 'rally_counter'];
 const FX_ALL_KEYS = [...FX_LEGACY_KEYS, ...FX_NEW_KEYS];
-const FX_MAIN_KEYS = ['trail', 'dust', 'mini_table', 'mini_radar', 'rally_counter'];
+const FX_MAIN_KEYS = ['trail', 'dust', 'mini_table', 'score', 'mini_radar', 'rally_counter'];
 const FX_LEGACY_SET = new Set(FX_LEGACY_KEYS);
 const FX_ALL_CSV = FX_ALL_KEYS.join(',');
 const FX_LEGACY_CSV = FX_LEGACY_KEYS.join(',');
