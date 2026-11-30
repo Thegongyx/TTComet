@@ -10,7 +10,7 @@
 ; ============================================================
 
 #define MyAppName "乒乓彗星"
-#define MyAppVersion "0.3.1"
+#define MyAppVersion "0.3.2"
 #define MyAppPublisher "Thegongyx"
 #define MyAppExeName "TTComet.exe"
 #define SrcDir "..\dist\TTComet"

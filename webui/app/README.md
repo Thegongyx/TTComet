@@ -444,12 +444,16 @@ webui\.venv\Scripts\python.exe -c "from demucs_onnx._hub import download_single_
 
 | 项目 | 结果 |
 |---|---|
-| 构建耗时 | 约 16 秒（不含 ffmpeg 复制） |
-| 完整包体积 | 928.6 MB / 204 个文件 |
+| 构建耗时 | PyInstaller 约 50 秒 + Inno 压缩约 110 秒（0.3.2 实测，含 -Clean） |
+| 完整包体积 | 985.2 MB / 281 个文件（含 scipy、两档 ONNX、demucs 缓存） |
+| 安装包体积 | 387.6 MB（lzma2/normal） |
 | 其中 ffmpeg+ffprobe | 433.6 MB（WinGet 的 full build，静态链接） |
 | 冷启动到可访问 | 约 6-8 秒 |
 | 端到端任务 | 703 帧片段 → 推理 63 fps → 高光 307 帧 → 9.2 MB，全流程通过 |
 | 视频拖动 | `Range` 请求返回 206 |
+
+> 注意 `app.spec` 会整目录打包 `webui/models/`，回滚用的旧模型备份不要放在该目录，
+> 否则安装包会白涨几十 MB（0.3.2 首次构建因此从 387.6 涨到 446.2 MB）。
 
 ### 发版流程
 
@@ -463,8 +467,8 @@ cd webui; .\packaging\build.ps1 -WithFFmpeg -Installer
 git tag -a v0.x.y -m "乒乓彗星 TTComet v0.x.y"; git push origin refs/tags/v0.x.y
 
 # 5. 两端发 Release
-#    GitHub：整包 373.7 MB 直接上传
-#    Gitee ：单文件上限 100 MB，切 3 卷上传，说明里保留 copy /b 合并命令
+#    GitHub：整包 387.6 MB 直接上传
+#    Gitee ：单文件上限 100 MB，按 80 MB 切 5 卷上传，说明里保留 copy /b 合并命令
 ```
 
 **版本策略（2026-11 起）**：**保留全部历史 Release，不再删除旧版本**。

@@ -6,7 +6,7 @@
 
 | 用法 | 适合谁 | 入口 |
 |---|---|---|
-| **A. 桌面安装包**（推荐） | 只想剪视频 | `TTComet-0.3.1-setup.exe` |
+| **A. 桌面安装包**（推荐） | 只想剪视频 | `TTComet-0.3.2-setup.exe` |
 | **B. 命令行脚本** | 调算法 / 训模型 / 批量处理 | `src/` |
 
 > 💗 支持项目：<https://ifdian.net/a/TTComet>
@@ -109,7 +109,7 @@ Turn a full table tennis match recording into a highlight reel with effects. The
 
 | Usage | For | Entry |
 |---|---|---|
-| **A. Desktop installer** (recommended) | Just want to cut videos | `TTComet-0.3.1-setup.exe` |
+| **A. Desktop installer** (recommended) | Just want to cut videos | `TTComet-0.3.2-setup.exe` |
 | **B. Command-line scripts** | Tune algorithms / train / batch-process | `src/` |
 
 > 💗 Support the project: <https://ifdian.net/a/TTComet>
