@@ -668,7 +668,7 @@ function setFxSetValue(rec, val) {
 
 const PARAM_GROUPS = [
   { key: "model", items: [
-      { key: "model", type: "select", def: "m960", options: ["m960", "s960"], optKey: "model." },
+      { key: "model", type: "select", def: "s960", options: ["m960", "s960"], optKey: "model." },
   ]},
   { key: "output", items: [
       { key: "cut", type: "checkbox", def: true, wide: true },
@@ -686,7 +686,8 @@ const PARAM_GROUPS = [
       { key: "iou", type: "number", def: 0.45, min: 0.1, max: 0.95, step: 0.05 },
   ]},
   { key: "track", items: [
-      { key: "ball_conf", type: "number", def: 0.50, min: 0.05, max: 1, step: 0.01 },
+      { key: "ball_conf", type: "number", def: 0.37, min: 0.05, max: 1, step: 0.01 },
+      { key: "table_conf", type: "number", def: 0.60, min: 0.05, max: 1, step: 0.01 },
       { key: "min_static_ball_count", type: "number", def: 20, min: 0, step: 1 },
       { key: "max_jump_ratio", type: "number", def: 0.10, min: 0.01, max: 1, step: 0.01 },
       { key: "rally_lost_timeout", type: "number", def: 1.5, min: 0.2, step: 0.1 },
@@ -696,7 +697,7 @@ const PARAM_GROUPS = [
         options: ["bounce", "auto"], optKey: "opt.rally_start." },
   ]},
   { key: "valid", onlyWhenCut: true, items: [
-      { key: "min_rally_frames", type: "number", def: 90, min: 10, step: 1 },
+      { key: "min_rally_seconds", type: "number", def: 1.5, min: 0.2, max: 30, step: 0.1 },
       { key: "min_rally_bounce_count", type: "number", def: 2, min: 0, step: 1 },
       { key: "min_rally_speed_top_n", type: "number", def: 10, min: 0, step: 1 },
   ]},

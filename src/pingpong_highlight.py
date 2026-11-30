@@ -278,9 +278,12 @@ def parse_args():
     p.add_argument("--raw-detections", "-r", required=True, help="raw_detections.jsonl 路径")
     p.add_argument("--output", "-o", default="highlight_output.mp4", help="输出 mp4 路径")
     p.add_argument("--output-height", type=int, default=None, help="输出高度像素 (默认原分辨率)")
-    p.add_argument("--min-rally-frames", type=int, default=90, help="有效回合最小帧数")
+    p.add_argument("--min-rally-seconds", type=float, default=1.5,
+                   help="有效回合最小秒数 (默认 1.5, 按 fps 自动换算成帧; 不随帧率变化)")
+    p.add_argument("--min-rally-frames", type=int, default=None,
+                   help="[兼容旧命令] 有效回合最小帧数; 显式指定时优先于 --min-rally-seconds")
     p.add_argument("--min-rally-bounce-count", type=int, default=2,
-                   help="短回合豁免: 时长<--min-rally-frames 的回合, 若落点较少半台的"
+                   help="短回合豁免: 时长<--min-rally-seconds 的回合, 若落点较少半台的"
                         "落点数 >= 该值则不判无效 (与时长条件取或, 默认 2)")
     p.add_argument("--min-rally-speed-top-n", type=int, default=10,
                    help="球速豁免: 平均球速前 N 名的回合无条件视为有效 (0 关闭, 默认 10)")
@@ -308,10 +311,10 @@ def parse_args():
                         "且只保留最大簇会让球台一侧完全无点), 默认关闭")
     p.add_argument("--center-dist-ratio", type=float, default=0.2,
                    help="实例中心离画面中心超过该比例×长边时丢弃 (0=关闭)")
-    p.add_argument("--ball-conf", type=float, default=0.50,
+    p.add_argument("--ball-conf", type=float, default=0.37,
                    help="乒乓球检测最小置信度, 低于该值的球候选在收集阶段直接丢弃")
-    p.add_argument("--table-conf", type=float, default=0.48,
-                   help="球台检测最小置信度 (机位时间轴 + 四角提取), 默认 0.48; "
+    p.add_argument("--table-conf", type=float, default=0.60,
+                   help="球台检测最小置信度 (机位时间轴 + 四角提取), 默认 0.60; "
                         "低置信素材 (如转播广角) 可降到 0.30 以恢复机位几何")
     p.add_argument("--no-audio", action="store_true", help="不保留原声")
     p.add_argument("--cut", action=argparse.BooleanOptionalAction, default=True,
@@ -5076,7 +5079,15 @@ def _fmt_rally_nos(nums):
 
 def build_segments(rallies, fps, total_frames, args, bounce_halves=None,
                    min_bounce_count=0, ball_speed_table=None, speed_top_n=0):
-    min_frames = args.min_rally_frames or int(fps * 2)
+    # 优先级: --min-rally-frames (旧参数, 帧) > --min-rally-seconds (秒, 默认 1.5)
+    _legacy_frames = getattr(args, "min_rally_frames", None)
+    if _legacy_frames:
+        min_frames = int(_legacy_frames)
+        log(f"   有效回合阈值: {min_frames} 帧 (--min-rally-frames 旧参数)")
+    else:
+        min_seconds = float(getattr(args, "min_rally_seconds", 1.5) or 1.5)
+        min_frames = max(1, int(round(min_seconds * fps)))
+        log(f"   有效回合阈值: {min_seconds:.2f}s = {min_frames} 帧 (@{fps:.2f}fps)")
     pre = int(args.pre_buffer * fps)
     post = int(args.post_buffer * fps)
     merge_gap = int(args.merge_gap * fps)
@@ -6657,7 +6668,7 @@ def main():
             ball_speed_table=ball_speed_table,
             speed_top_n=args.min_rally_speed_top_n)
         if not segments:
-            log("❌ 没有检测到有效回合, 无法生成高光。可尝试放宽 --min-rally-frames, "
+            log("❌ 没有检测到有效回合, 无法生成高光。可尝试放宽 --min-rally-seconds, "
                 "或用 --no-cut 输出整段加特效视频")
             sys.exit(2)
     else:

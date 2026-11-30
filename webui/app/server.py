@@ -105,7 +105,8 @@ def _resolve_models() -> tuple[dict[str, str], list[dict], str]:
     if not models:
         raise RuntimeError("找不到任何模型文件；用环境变量 PPT_MODEL 指定 .onnx 路径")
     default_id = "custom" if "custom" in models else (
-        "m960" if "m960" in models else next(iter(models)))
+        "s960" if "s960" in models else (
+            "m960" if "m960" in models else next(iter(models))))
     return models, meta, default_id
 
 

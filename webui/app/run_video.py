@@ -30,7 +30,7 @@ except Exception:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="ONNX 视频推理 -> raw_detections.jsonl.gz")
     p.add_argument("--video", "-v", required=True)
-    p.add_argument("--model", "-m", default="webui/models/m960n_fp16_nonms.onnx")
+    p.add_argument("--model", "-m", default="webui/models/s960n_fp16_nonms.onnx")
     p.add_argument("--output", "-o", default=None,
                    help="输出目录（默认 webui/out/<视频名>/）")
     p.add_argument("--start-frame", type=int, default=0)

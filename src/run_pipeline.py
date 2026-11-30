@@ -433,6 +433,8 @@ def _process_one_video(args, python_cmd, has_ffmpeg, video_index=None, video_tot
         hl_cmd += ["--no-cut"]
     if args.debug:
         hl_cmd += ["--debug"]
+    if getattr(args, "min_rally_seconds", None) is not None:
+        hl_cmd += ["--min-rally-seconds", str(args.min_rally_seconds)]
     if args.min_rally_frames is not None:
         hl_cmd += ["--min-rally-frames", str(args.min_rally_frames)]
     if args.rally_start is not None:
@@ -612,8 +614,10 @@ def main():
                              "不裁掉捡球/短回合片段")
     parser.add_argument("--debug", action="store_true",
                         help="输出调试信息 (球台几何/落点坐标等)")
+    parser.add_argument("--min-rally-seconds", type=float, default=None,
+                        help="有效回合最小秒数 (传给 pingpong_highlight.py, 默认 1.5s)")
     parser.add_argument("--min-rally-frames", type=int, default=None,
-                        help="有效回合最小帧数 (默认按 fps 自动)")
+                        help="[兼容旧命令] 有效回合最小帧数; 指定后优先于 --min-rally-seconds")
     parser.add_argument("--rally-start", choices=["bounce", "auto"], default=None,
                         help="回合起点判定: auto=落点不足时用「过网+活跃球」兜底开回合(默认); "
                              "bounce=仅两半台落点(旧行为)")
@@ -647,10 +651,11 @@ def main():
     parser.add_argument("--trail-sec", type=float, default=None,
                         help="球残影停留时长秒数 (默认 0.3, <=0 关闭)")
     parser.add_argument("--prepend-fx", default=None,
-                        help="黑幕前精彩集锦特效配置 (默认 all=全部特效; 可填 legacy/none 或逗号分隔列表)")
+                        help="黑幕前精彩集锦特效配置 (默认 all=全部特效(含 score 比分); "
+                             "可填 legacy/none 或逗号分隔列表)")
     parser.add_argument("--main-fx", default=None,
-                        help="黑幕后全局剪辑特效配置 (默认 trail,dust,mini_table,mini_radar,rally_counter; "
-                             "可填 legacy/all/none 或逗号分隔列表)")
+                        help="黑幕后全局剪辑特效配置 (默认 trail,dust,mini_table,score,mini_radar,rally_counter; "
+                             "可填 legacy/all/none 或逗号分隔列表; 去掉 score 即隐藏迷你球台比分)")
     parser.add_argument("--hit-impact-all", action="store_true",
                         help="调试: 正片也全渲染 hit_impact (精彩集锦默认已全渲染)")
 

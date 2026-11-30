@@ -34,12 +34,14 @@ _PARAM_FLAGS = {
     # 剪辑开关（值为 True 用 --cut，False 用 --no-cut）
     "cut": "--cut",
     # 回合判定
+    "min_rally_seconds": "--min-rally-seconds",
     "min_rally_frames": "--min-rally-frames",
     "rally_start": "--rally-start",
     "min_rally_bounce_count": "--min-rally-bounce-count",
     "min_rally_speed_top_n": "--min-rally-speed-top-n",
     "min_static_ball_count": "--min-static-ball-count",
     "ball_conf": "--ball-conf",
+    "table_conf": "--table-conf",
     "table_edge_tol": "--table-edge-tol",
     "out_of_table_timeout": "--out-of-table-timeout",
     "rally_lost_timeout": "--rally-lost-timeout",
@@ -157,7 +159,7 @@ def build_argv(video: str, jsonl: str, output: str, params: dict | None = None) 
             "--output", os.path.abspath(output)]
     for key, val in (params or {}).items():
         flag = _PARAM_FLAGS.get(key)
-        if not flag or val is None:
+        if not flag or val is None or val == "":
             continue
         if key in _NEGATED_FLAGS:
             argv.append(flag if val else flag.replace("--", "--no-", 1))
