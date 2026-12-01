@@ -77,10 +77,11 @@ def _resolve_workspace() -> str:
     return os.path.join(PROJECT_ROOT, "webui", "workspace")
 
 
-# 模型档位：高精度 / 低精度（导出参数相同：fp16、稠密输出、batch=1、imgsz 960）
+# 模型档位：高精度 / 低精度 / 最低精度（导出参数相同：fp16、稠密输出、batch=1、imgsz 960）
 MODEL_CATALOG = [
     ("m960", "高精度", "m960n_fp16_nonms.onnx", "识别更准，速度较慢（推荐正式成片）"),
     ("s960", "低精度", "s960n_fp16_nonms.onnx", "速度快约 2.8 倍，识别略粗（适合快速预览）"),
+    ("n960", "最低精度（高速）", "n960n_fp16_nonms.onnx", "速度最快，识别最粗（适合先快速看效果）"),
 ]
 
 

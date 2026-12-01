@@ -189,8 +189,10 @@
       // model options
       'model.m960': '高精度',
       'model.s960': '低精度',
+      'model.n960': '最低精度（高速）',
       'model.m960.note': '识别更准，速度较慢（推荐正式成片）',
       'model.s960.note': '速度快约 2.8 倍，识别略粗（适合快速预览）',
+      'model.n960.note': '速度最快（端到端约 52 fps），识别最粗（适合先快速看效果）',
       'model.loading': '加载中…',
 
       // options
@@ -566,8 +568,10 @@
 
       'model.m960': 'High accuracy',
       'model.s960': 'Fast',
+      'model.n960': 'Lowest accuracy (fastest)',
       'model.m960.note': 'More accurate, slower (recommended for final output)',
       'model.s960.note': 'About 2.8× faster, slightly less accurate (good for previews)',
+      'model.n960.note': 'Fastest (about 52 fps end-to-end), roughest detections (good for a quick look)',
       'model.loading': 'Loading…',
 
       'opt.encoder.auto': 'Auto (prefer AMD AMF hardware)',
