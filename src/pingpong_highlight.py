@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """
-pingpong_highlight.py  (优化版 v4.20 - 球拍与主球员实战特效系统 | 集锦/正片特效独立勾选)
+pingpong_highlight.py  (优化版 v4.21 - 同半台连续落点改 3 次 | 球拍与主球员实战特效系统 | 集锦/正片特效独立勾选)
 =====================================================================
 乒乓球比赛 → 自动特效精华集锦
+
+v4.21 在 v4.20 基础上的改动:
+  ★ 同半台连续落点结束阈值 2 → 3 (SAME_HALF_END_COUNT):
+    - 回合结束状态机、逐帧判罚、以及「无可信最后一拍」时的比分兜底统一使用该常数;
+    - 结束原因字符串仍为 same_half_double (兼容旧日志与下游脚本)。
 
 v4.20 在 v4.19 基础上的改动:
   ★ 特效系统重构与球拍/主球员坐标深度联动:
@@ -3797,6 +3802,11 @@ def _opposite_side(side):
     return None
 
 
+# 同一半台连续落点达到该次数 → 判该半台漏接 (回合结束 + 该分归属对手)。
+# 历史日志/结束原因里的字符串仍叫 "same_half_double"，这里只统一次数。
+SAME_HALF_END_COUNT = 3
+
+
 def infer_point_winner(rally):
     """根据最后一拍 / 最后一跳 / 结束时球的位置推断得分方 (FAR/NEAR)。
 
@@ -3824,12 +3834,14 @@ def infer_point_winner(rally):
     h_side = last_hit.get("hit_side")
     h_conf = last_hit.get("hit_conf")
 
-    # 没有可信的最后一拍: 只能用同半台双弹兜底 (接球方没接到)
+    # 没有可信的最后一拍: 只能用同半台连续落点兜底 (接球方没接到)
     if h_side not in ("FAR", "NEAR") or h_conf not in ("high", "medium"):
-        if len(bounces) >= 2 and bounces[-1].get("half") == bounces[-2].get("half"):
-            fail_side = bounces[-1]["half"]
-            strict = (bounces[-1].get("adopted") == "strict"
-                      and bounces[-2].get("adopted") == "strict")
+        tail = bounces[-SAME_HALF_END_COUNT:]
+        fail_side = tail[-1].get("half") if tail else None
+        if (len(tail) >= SAME_HALF_END_COUNT
+                and fail_side in ("FAR", "NEAR")
+                and all(b.get("half") == fail_side for b in tail)):
+            strict = all(b.get("adopted") == "strict" for b in tail)
             return {"winner_side": _opposite_side(fail_side),
                     "loser_side": fail_side,
                     "point_reason": "double_bounce_no_hit",
@@ -4564,16 +4576,18 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
 
         # 2) 台面落点: 只看击球后的第一次落点
         all_b = bounces
-        # 同半台连续两次落点必须由「当前帧这一跳」触发; 否则回合开回合时
+        # 同半台连续落点判定必须由「当前帧这一跳」触发; 否则回合开回合时
         # 回看 pre-roll 窗口带入的历史落点会凑成同半台对, 误杀还在进行的回合。
         if not any(int(b.get("frame", -1)) == int(f_i) for b in all_b):
             return None
-        # 同半台连续两次落点 (任意半台, 不依赖最后一拍): 该半台球员没接到
-        if (len(all_b) >= 2
-                and all_b[-1].get("half") == all_b[-2].get("half")
-                and int(all_b[-1].get("frame", 0)) - int(all_b[-2].get("frame", 0))
+        # 同半台连续落点达到 SAME_HALF_END_COUNT 次 (任意半台, 不依赖最后一拍):
+        # 该半台球员没接到
+        tail = all_b[-SAME_HALF_END_COUNT:]
+        if (len(tail) >= SAME_HALF_END_COUNT
+                and all(b.get("half") == tail[0].get("half") for b in tail)
+                and int(tail[-1].get("frame", 0)) - int(tail[0].get("frame", 0))
                 <= int(round(fps * 3.0))):
-            fail_side = all_b[-1].get("half")
+            fail_side = tail[-1].get("half")
             if fail_side in ("FAR", "NEAR"):
                 return ("same_half_double", _opposite_side(fail_side))
         first_b = post[0] if post else None
@@ -4832,7 +4846,8 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 if sh_idx >= 0 and shots_list[sh_idx]["cam_id"] is None:
                     if missing_ball_frames >= CLOSEUP_END_WAIT:
                         end_by_closeup = True
-            # 落点状态机: ① 同半台连续落点 2 次 → 结束; ② 球台连续无新落点超时 → 结束
+            # 落点状态机: ① 同半台连续落点 SAME_HALF_END_COUNT 次 → 结束;
+            # ② 球台连续无新落点超时 → 结束
             end_by_same_half = False
             end_by_no_bounce = False
             if entry is not None:
@@ -4844,9 +4859,10 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                         same_half_count += 1
                     else:
                         same_half_count, last_bounce_half = 1, bh
-                    if same_half_count >= 2:
+                    if same_half_count >= SAME_HALF_END_COUNT:
                         if debug:
-                            log(f"  同半台两跳 @{frame_idx} half={bh} count={same_half_count}")
+                            log(f"  同半台连续 {SAME_HALF_END_COUNT} 跳 @{frame_idx} "
+                                f"half={bh} count={same_half_count}")
                         end_by_same_half = True
             # 无落点超时不依赖球是否被检测到: 球丢失(漏检/出画)期间同样计时
             if (bounce_halves and no_bounce_last_frame is not None and
@@ -6520,7 +6536,7 @@ def main():
     if out_parent:
         os.makedirs(out_parent, exist_ok=True)
     log("=" * 60)
-    log("🏓 PingPong Highlight Generator (v4.20 球拍/主球员实战特效 | 集锦/正片特效独立勾选)")
+    log("🏓 PingPong Highlight Generator (v4.21 同半台连续落点改 3 次 | 球拍/主球员实战特效 | 集锦/正片特效独立勾选)")
     log("=" * 60)
     cap = cv2.VideoCapture(args.video)
     if not cap.isOpened():
