@@ -40,7 +40,7 @@
     --residual    再减去 vocals 轨的比例, 用于压掉分离残留人声（0 表示不减, 默认 0）
     --onnx-precision    demucs-onnx 权重精度: fp16weights(默认, 下载更小) / fp32
     --onnx-cache-dir    demucs-onnx 模型缓存目录（留空 = HuggingFace 默认缓存）
-    --volume-gain 去人声后的音量倍数（默认 2.0, 即提升 1 倍 / +6dB; 1.0 表示不变）
+    --volume-gain 去人声后的音量倍数（默认 3.0, 即比原声大 2 倍 / +9.5dB; 1.0 表示不变）
     --no-limiter  不加防削波限幅器（默认在增益后自动接 alimiter, 峰值超 0dBFS 才动作）
     --audio-bitrate  输出音频码率（默认 192k）
     --start       起始时间（秒, 默认 0）
@@ -479,8 +479,8 @@ def build_parser():
     p.add_argument("--onnx-cache-dir", default="",
                    help="demucs-onnx 模型缓存目录（留空 = HuggingFace 默认缓存）")
     p.add_argument("--residual", type=float, default=0.0, help="额外减掉的 vocals 比例")
-    p.add_argument("--volume-gain", type=float, default=2.0,
-                   help="去人声后的音量倍数, 默认 2.0 (提升 1 倍 / +6dB)")
+    p.add_argument("--volume-gain", type=float, default=3.0,
+                   help="去人声后的音量倍数, 默认 3.0 (比原声大 2 倍 / +9.5dB)")
     p.add_argument("--no-limiter", action="store_true",
                    help="增益后不加防削波限幅器 (默认 auto 加 alimiter)")
     p.add_argument("--audio-bitrate", default="192k")

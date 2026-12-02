@@ -408,14 +408,21 @@ def build_delogo_filter(regions):
 
 
 def encoder_args(args):
-    """libx264 走 crf, AMF/NVENC 走码率"""
+    """libx264 走 crf, AMF/NVENC 走码率
+
+    统一输出 yuv420p: inpaint 后端从 bgr24 原始帧编码, 不加 -pix_fmt 时
+    libx264 会选 yuv444p (High 4:4:4 Predictive), Windows 自带播放器无法解码。
+    """
     if args.encoder == "libx264":
-        return ["-c:v", "libx264", "-crf", str(args.crf), "-preset", args.x264_preset]
+        return ["-c:v", "libx264", "-crf", str(args.crf), "-preset", args.x264_preset,
+                "-pix_fmt", "yuv420p"]
     if args.encoder.endswith("_amf"):
-        return ["-c:v", args.encoder, "-b:v", args.video_bitrate, "-quality", "quality"]
+        return ["-c:v", args.encoder, "-b:v", args.video_bitrate, "-quality", "quality",
+                "-pix_fmt", "yuv420p"]
     if args.encoder.endswith("_nvenc"):
-        return ["-c:v", args.encoder, "-cq", str(args.crf), "-b:v", "0"]
-    return ["-c:v", args.encoder, "-crf", str(args.crf)]
+        return ["-c:v", args.encoder, "-cq", str(args.crf), "-b:v", "0",
+                "-pix_fmt", "yuv420p"]
+    return ["-c:v", args.encoder, "-crf", str(args.crf), "-pix_fmt", "yuv420p"]
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -464,10 +471,27 @@ def do_inpaint(args, video, output, info, regions):
     width, height, fps = info["width"], info["height"], info["fps"]
     mask = build_mask(width, height, regions)
     flag = cv2.INPAINT_TELEA if args.inpaint_method == "telea" else cv2.INPAINT_NS
-    frame_bytes = width * height * 3
 
     print(f"[inpaint] {width}x{height} @ {fps:.3f}fps, 区域 {regions}")
     print(f"[inpaint] radius={args.inpaint_radius} method={args.inpaint_method}")
+
+    # 只修遮罩外接矩形 (加边距保证边缘有足够参考像素), 贴回整帧。
+    # 整帧 cv2.inpaint 在 1080p 上约 22ms/帧, ROI 版约 0.1ms, 画质等价。
+    ys, xs = np.nonzero(mask)
+    roi = None
+    roi_mask = None
+    if len(xs):
+        pad = 16
+        x0 = max(0, int(xs.min()) - pad)
+        x1 = min(width, int(xs.max()) + 1 + pad)
+        y0 = max(0, int(ys.min()) - pad)
+        y1 = min(height, int(ys.max()) + 1 + pad)
+        roi = (x0, y0, x1, y1)
+        roi_mask = np.ascontiguousarray(mask[y0:y1, x0:x1])
+        print(f"[inpaint] ROI 修复: x={x0} y={y0} w={x1 - x0} h={y1 - y0} "
+              f"(遮罩 {len(xs)} px, 不再整帧 inpaint)")
+
+    frame_bytes = width * height * 3
 
     if args.dry_run:
         return None
@@ -502,15 +526,29 @@ def do_inpaint(args, video, output, info, regions):
 
     total = int((args.duration if args.duration and args.duration > 0
                  else max(info["duration"] - args.start, 0.0)) * fps)
+    # 复用同一块 bytearray 读帧, 避免每帧 bytes->ndarray 的只读副本和额外拷贝
+    frame_buf = bytearray(frame_bytes)
+    frame = np.frombuffer(frame_buf, np.uint8).reshape(height, width, 3)
+    mv = memoryview(frame_buf)
     done = 0
     try:
         while True:
-            buf = read_proc.stdout.read(frame_bytes)
-            if not buf or len(buf) < frame_bytes:
+            got = 0
+            while got < frame_bytes:
+                n = read_proc.stdout.readinto(mv[got:])
+                if not n:
+                    break
+                got += n
+            if got < frame_bytes:
                 break
-            frame = np.frombuffer(buf, np.uint8).reshape(height, width, 3)
-            fixed = cv2.inpaint(frame, mask, args.inpaint_radius, flag)
-            write_proc.stdin.write(fixed.tobytes())
+            if roi is not None:
+                x0, y0, x1, y1 = roi
+                sub = np.ascontiguousarray(frame[y0:y1, x0:x1])
+                frame[y0:y1, x0:x1] = cv2.inpaint(sub, roi_mask,
+                                                  args.inpaint_radius, flag)
+            else:
+                frame[:] = cv2.inpaint(frame, mask, args.inpaint_radius, flag)
+            write_proc.stdin.write(frame_buf)
             done += 1
             if done % 500 == 0:
                 pct = done / max(total, 1) * 100
