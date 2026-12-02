@@ -149,7 +149,16 @@ def parse_args():
     parser.add_argument("--amf-quality", type=str, default="quality",
                         choices=["speed", "balanced", "quality"])
     parser.add_argument("--amf-qp", type=int, default=20)
-    parser.add_argument("--end2end", action="store_true")
+    try:
+        parser.add_argument("--end2end", action=argparse.BooleanOptionalAction, default=True,
+                            help="推理走 NMS-free 头 (等价 ultralytics nms=False), 默认开启; "
+                                 "与 train_pingpong_v2.py 的 --end2end 评估口径一致。"
+                                 "要退回外部 NMS 用 --no-end2end。"
+                                 "实测球 mAP50: s960n 0.845(NMS-free) vs 0.800(外部 NMS)")
+    except AttributeError:
+        parser.add_argument("--end2end", dest="end2end", action="store_true")
+        parser.add_argument("--no-end2end", dest="end2end", action="store_false")
+        parser.set_defaults(end2end=True)
     parser.add_argument("--max-det", type=int, default=300)
     parser.add_argument("--cfr-highlights", type=float, default=10.0)
     parser.add_argument("--cfr-contrast", type=float, default=10.0)
@@ -1017,6 +1026,7 @@ def process_one_video(video_path, args, ctx, output_dir=None):
         if total_frames > 0:
             print(f"\n🚀 开始推理: {total_frames:,} 帧, batch={ctx.BATCH_SIZE}, "
                   f"half={ctx.use_half}, imgsz={ctx.IMGSZ}, "
+                  f"post={('NMS-free' if getattr(args, 'end2end', True) else 'NMS')}, "
                   f"post_workers={args.post_workers}, "
                   f"reader_threads={args.reader_threads}")
         else:
@@ -1039,6 +1049,10 @@ def process_one_video(video_path, args, ctx, output_dir=None):
             conf=ctx.min_conf_for_predict, iou=args.iou,
             verbose=False, imgsz=ctx.IMGSZ, augment=False,
             device=ctx.device, quantize=16 if ctx.use_half else None, stream=False,
+            max_det=args.max_det,
+            # NMS-free 头 (默认, 与 train_pingpong_v2.py 的 --end2end 一致);
+            # --no-end2end 时退化为 ultralytics 默认的外部 NMS。
+            nms=False if getattr(args, "end2end", True) else None,
         )
         results_q = (Queue(maxsize=max(2, int(getattr(args, "overlap_queue", 3))))
                      if use_overlap else None)

@@ -332,6 +332,7 @@ def _process_one_video(args, python_cmd, has_ffmpeg, video_index=None, video_tot
             infer_cmd += ["--device", args.device]
         if args.half:
             infer_cmd += ["--half"]
+        infer_cmd += ["--end2end"] if args.end2end else ["--no-end2end"]
         if args.conf is not None:
             infer_cmd += ["--conf", str(args.conf)]
         if args.out_width is not None:
@@ -563,6 +564,14 @@ def main():
                         help="推理设备 (默认 0=GPU)")
     parser.add_argument("--half", action="store_true",
                         help="启用 FP16 推理加速")
+    try:
+        parser.add_argument("--end2end", action=argparse.BooleanOptionalAction, default=True,
+                            help="推理走 NMS-free 头 (等价 nms=False), 默认开启, 与训练期评估口径一致; "
+                                 "--no-end2end 回退到外部 NMS")
+    except AttributeError:
+        parser.add_argument("--end2end", dest="end2end", action="store_true")
+        parser.add_argument("--no-end2end", dest="end2end", action="store_false")
+        parser.set_defaults(end2end=True)
     parser.add_argument("--conf", type=float, default=None,
                         help="检测置信度阈值 (默认 0.30)")
     parser.add_argument("--iou", type=float, default=None,
@@ -790,6 +799,7 @@ def main():
             batch_infer_cmd += ["--device", args.device]
         if args.half:
             batch_infer_cmd += ["--half"]
+        batch_infer_cmd += ["--end2end"] if args.end2end else ["--no-end2end"]
         if args.conf is not None:
             batch_infer_cmd += ["--conf", str(args.conf)]
         if args.out_width is not None:
