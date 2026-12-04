@@ -48,6 +48,7 @@ import numpy as np
 import json
 import shutil
 import subprocess
+import statistics
 import argparse
 import torch
 import threading
@@ -247,7 +248,30 @@ def build_conf_thresholds(args, class_config):
 
 
 # ==================== VFR -> CFR ====================
+# 帧间隔分布判定阈值（第二层）
+_VFR_GAP_BIG_RATIO = 1.6     # 间隔 >= 1.6x 中位数 → 丢帧/跳变
+_VFR_GAP_SMALL_RATIO = 0.6   # 间隔 <= 0.6x 中位数 → 时间戳重复/错乱
+_VFR_MIN_GAPS = 8            # 少于该数量不做分布判定
+
+
 def is_variable_frame_rate(video_path):
+    """判定视频是否为可变帧率 (VFR)：新老两套判定都为 CFR 才判 CFR。
+
+    - 新: 全片 packet pts 排序后统计帧间隔（单点离群 / 分段漂移）；
+    - 老: r_frame_rate 与 avg_frame_rate 相对差 > 1e-5。
+    任一判 VFR 即转 CFR（保守）: 手机直出 mp4 常见「标称 CFR + 零星丢帧」,
+    全片平均帧率几乎不变, 单靠老逻辑会漏判, 而 OpenCV 按帧号 seek 会失败。
+    pts 不可用时退回老逻辑单独判定。
+    """
+    gap_vfr = _has_irregular_frame_gaps(video_path)
+    fps_vfr = _fps_metadata_vfr(video_path)
+    if gap_vfr is None:
+        return fps_vfr
+    return gap_vfr or fps_vfr
+
+
+def _fps_metadata_vfr(video_path):
+    """回退判定: r_frame_rate 与 avg_frame_rate 相对差 > 1e-5。"""
     if not shutil.which("ffprobe"):
         return False
     try:
@@ -263,8 +287,6 @@ def is_variable_frame_rate(video_path):
                 r_fps = line.split("=", 1)[1].strip()
             elif line.startswith("avg_frame_rate="):
                 avg_fps = line.split("=", 1)[1].strip()
-        if not r_fps or not avg_fps:
-            return False
 
         def _to_f(x):
             try:
@@ -275,12 +297,56 @@ def is_variable_frame_rate(video_path):
             except Exception:
                 return 0.0
 
-        r, a = _to_f(r_fps), _to_f(avg_fps)
-        if r <= 0 or a <= 0:
-            return False
-        return abs(r - a) / max(r, a) > 0.00001
+        r, a = _to_f(r_fps or "0"), _to_f(avg_fps or "0")
+        if r > 0 and a > 0 and abs(r - a) / max(r, a) > 0.00001:
+            return True
     except Exception:
-        return False
+        pass
+    return False
+
+
+def _has_irregular_frame_gaps(video_path):
+    """全片 packet pts 排序后统计帧间隔, 判定是否为 VFR。
+
+    返回 True/False；pts 数据不足或探测失败时返回 None（交给回退判定）。
+
+    - 单点离群: 间隔 >= 1.6x 中位数（丢帧/跳变）或 <= 0.6x（时间戳重复/错乱）；
+    - 分段漂移: 8 段中位间隔 max/min > 1.002，覆盖无单点离群的平滑变速。
+    `packet=pts_time` 只读包头（不解码）, 800s/60fps 实测约 0.6s;
+    包顺序里的 B 帧乱序时间戳排序后即恢复单调。
+    """
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "packet=pts_time", "-of", "csv=p=0", video_path],
+            capture_output=True, text=True, timeout=120,
+            creationflags=_SUBPROC_FLAGS)
+        pts = []
+        for tok in result.stdout.split():
+            try:
+                pts.append(float(tok))
+            except ValueError:
+                continue
+        pts.sort()
+    except Exception:
+        return None
+    if len(pts) < _VFR_MIN_GAPS + 1:
+        return None
+    gaps = [b - a for a, b in zip(pts, pts[1:]) if b > a]
+    if len(gaps) < _VFR_MIN_GAPS:
+        return None
+    med = statistics.median(gaps)
+    if med <= 0:
+        return None
+    if any(g >= med * _VFR_GAP_BIG_RATIO or g <= med * _VFR_GAP_SMALL_RATIO
+           for g in gaps):
+        return True
+    chunk = max(1, len(gaps) // 8)
+    meds = [statistics.median(gaps[i:i + chunk])
+            for i in range(0, len(gaps) - chunk + 1, chunk)]
+    if len(meds) >= 2 and min(meds) > 0 and max(meds) / min(meds) > 1.002:
+        return True
+    return False
 
 
 def _probe_has_audio(video_path):

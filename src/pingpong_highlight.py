@@ -263,6 +263,7 @@ _ENC_CACHE = {}
 
 TABLE_LEN_M = 2.74
 TABLE_WID_M = 1.525
+TABLE_HEIGHT_M = 0.76   # 标准球台高, 用于台外落点的地面高度近似
 TABLE_RATIO = TABLE_LEN_M / TABLE_WID_M   # ≈ 1.797
 
 # 落点宽松采纳 (长边延长线放宽):
@@ -4105,6 +4106,35 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
         return (-_SURFACE_TOL <= tx <= _TX_MAX + _SURFACE_TOL and
                 -_EDGE_EXTEND <= ty <= _TY_MAX + _EDGE_EXTEND)
 
+    def _ground_min_y(x):
+        """台外落点的地面高度近似。
+
+        用近端边在该 x 处的 y 加上球台高度(0.76m)对应的像素偏移;
+        单目单应没有高度信息, 这里用近端处 px/m 尺度做一阶近似。
+        """
+        if table_geo is None:
+            return None
+        nl = table_geo.get("near_left")
+        nr = table_geo.get("near_right")
+        if nl is None or nr is None:
+            return None
+        x1, y1 = float(nl[0]), float(nl[1])
+        x2, y2 = float(nr[0]), float(nr[1])
+        if abs(x2 - x1) < 1e-6:
+            base_y = (y1 + y2) * 0.5
+        else:
+            base_y = y1 + (x - x1) / (x2 - x1) * (y2 - y1)
+        near_w = abs(x2 - x1)
+        px_per_m = near_w / TABLE_WID_M if near_w > 10.0 else 0.0
+        return base_y + TABLE_HEIGHT_M * px_per_m
+
+    def _near_ground(x, y):
+        """球心是否已到地面高度 (允许高于触地点 2 个球半径)。无几何时保留原行为。"""
+        gy = _ground_min_y(x)
+        if gy is None:
+            return True
+        return y >= gy - max(2.0, 2.0 * ball_radius)
+
     def speed_kmh(k0, k1, p0, p1):
         if table_geo is None:
             return None
@@ -4127,6 +4157,7 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
     bounce_cooldown_frames = max(3, int(round(fps * 0.12)))
     hit_cooldown_frames = max(4, int(round(fps * 0.16)))
     max_adj_gap = max(2, int(round(fps * 0.08)))
+    max_tail_gap = max(2, int(round(fps * 0.6)))   # 后侧断开落点的最大缺口 (与 gap_edge 一致)
     last_ok_frame = None    # 最近一次已采纳落点帧号 (严格或宽松)
     last_ok_half = None     # 其半台
 
@@ -4140,7 +4171,7 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
                 continue
             for r in rlist:
                 d = math.hypot(bx - r["cx"], by - r["cy"]) + abs(df) * 4.0
-                lim = max(18.0, 1.50 * r["diag"])
+                lim = max(18.0, 3.00 * r["diag"])
                 if d <= lim and (best is None or d < best[0]):
                     best = (d, r)
         return best
@@ -4164,7 +4195,10 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
         #           这种点只用"进入速度 + 之后的球位"做单侧判断 (tail_gap), 且只收严格台面点。
         if prev_gap > max_adj_gap:
             continue
-        tail_gap = max_adj_gap < next_gap <= int(round(fps * 0.6))
+        tail_gap = max_adj_gap < next_gap <= max_tail_gap
+        # 后侧缺口过长: pts[i+1] 已不是相邻帧, 拿它做局部极值会把缺口边缘误判成落点
+        if next_gap > max_tail_gap:
+            continue
         ev_type = None
         is_local_y_max = (y >= pts[i - 1][2] and y >= pts[i + 1][2])
         vy_prev, vy_next = y - y_p, y_n - y
@@ -4180,6 +4214,15 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
             if (vy_l is not None and vy_r is not None
                     and vy_l > wgate and vy_r < -wgate):
                 is_window_peak = True
+        # 缺口前后水平方向反转: 球被击回/遮挡后重新出现, 不是台面落点
+        # (真实台面弹跳只反转垂直 vy, 水平 vx 不会翻转)
+        if next_gap > 1:
+            _vx_prev = x - x_p
+            _vx_next = x_n - x
+            if (_vx_prev * _vx_next < 0
+                    and abs(_vx_prev) > 5.0 and abs(_vx_next) > 5.0):
+                is_local_peak = False
+                is_window_peak = False
         # 遮挡/补帧接缝: 真实检测点紧邻插值点时, 若下降速度很弱, 这个"局部极大"
         # 多半是补帧线与真实点接头处的伪峰(球被球拍/身体挡住后重新出现),
         # 不是台面落点; 直接清掉两个通道, 避免伪落点触发回合结束。
@@ -4259,8 +4302,10 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
                     if debug and tail_gap:
                         log(f"    [后侧断开落点] @{f} 球=({x:.0f},{y:.0f}) half={half} "
                             f"adopted={adopted} vy_prev={vy_prev:.1f} gap={next_gap}")
-                elif txy is not None and not _on_table_surface(txy):
+                elif (txy is not None and not _on_table_surface(txy)
+                      and _near_ground(x, geom_y)):
                     # 台面（含 ±80mm 容错）外的落点: 用于「击球后第一次落点出界」判罚
+                    # 要求球心已到地面高度, 避免把台外空中的球投影成台外落点
                     ev_type = "bounce_out"
                     last_bounce_frame = f
                     spd = speed_kmh(f_p, f_n, pts[i - 1], pts[i + 1])
@@ -4277,7 +4322,7 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
                 r_dist, r_rec = r_match
                 dv = math.hypot(vx_next - vx_prev, vy_next - vy_prev)
                 # 拍面近 + 速度必须真的折返: 仅靠拍速(snorm)会把"球从拍旁飞过"当成击球
-                if r_dist <= max(14.0, 0.85 * r_rec["diag"]) and dv > 1.8:
+                if r_dist <= max(14.0, 1.50 * r_rec["diag"]) and dv > 1.2:
                     is_racket_hit = True
             if (is_vx_flip or is_racket_hit) and _in_hit_zone(x, y):
                 ev_type = "hit"
@@ -4472,8 +4517,6 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
             last_cut_frame = max(prior_cuts)
     slow_run_frames = 0
     out_of_table_run = 0
-    same_half_count = 0
-    last_bounce_half = None
     no_bounce_last_frame = None
     # 待定判罚: own_side_bounce / serve_fault 先记账, 允许被后续球路推翻 (见 below)
     pending_fault = None
@@ -4574,22 +4617,15 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 if own and not good:
                     return ("serve_fault", _opposite_side(h_side))
 
+        # 同侧连续落点(台内+台外, 相邻之间无击球) 达到 SAME_HALF_END_COUNT 次:
+        # 该侧球员没接到。必须由当前帧这一跳触发, 不能用 pre-roll 的历史落点凑数。
+        streak_side = _same_half_streak_at(f_i)
+        if streak_side is not None:
+            return ("same_half_double", _opposite_side(streak_side))
         # 2) 台面落点: 只看击球后的第一次落点
         all_b = bounces
-        # 同半台连续落点判定必须由「当前帧这一跳」触发; 否则回合开回合时
-        # 回看 pre-roll 窗口带入的历史落点会凑成同半台对, 误杀还在进行的回合。
         if not any(int(b.get("frame", -1)) == int(f_i) for b in all_b):
             return None
-        # 同半台连续落点达到 SAME_HALF_END_COUNT 次 (任意半台, 不依赖最后一拍):
-        # 该半台球员没接到
-        tail = all_b[-SAME_HALF_END_COUNT:]
-        if (len(tail) >= SAME_HALF_END_COUNT
-                and all(b.get("half") == tail[0].get("half") for b in tail)
-                and int(tail[-1].get("frame", 0)) - int(tail[0].get("frame", 0))
-                <= int(round(fps * 3.0))):
-            fail_side = tail[-1].get("half")
-            if fail_side in ("FAR", "NEAR"):
-                return ("same_half_double", _opposite_side(fail_side))
         first_b = post[0] if post else None
         if serve_like:
             # 发球: 第一跳允许自己半台; 前两跳都在自己半台 = 发球失误
@@ -4620,6 +4656,57 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 return None
             return 'L' if x < net_center_x else 'R'
         return None
+
+    # 回合结束用落点: 不限台内, 按球网线分侧。
+    # 球台坐标 y 的中线就是球网线, 台外落点(bounce_out)线性外推后同样适用;
+    # bounce 事件已带 half, bounce_out 用 table_xy 补侧别。
+    landing_sides = {}
+    for ev in (events or []):
+        if ev.get("type") not in ("bounce", "bounce_out"):
+            continue
+        ef = int(ev.get("frame", -1))
+        if ef < 0:
+            continue
+        h = ev.get("half")
+        if h not in ("FAR", "NEAR"):
+            txy = ev.get("table_xy")
+            if txy is None:
+                continue
+            h = 'FAR' if txy[1] < TY_HALF_MM else 'NEAR'
+        landing_sides[ef] = h
+    landings_sorted = sorted(landing_sides)
+    hit_frames_sorted = sorted(int(ev["frame"]) for ev in (events or [])
+                               if ev.get("type") == "hit")
+
+    def _has_hit_between(f0, f1):
+        """(f0, f1) 开区间内是否存在球拍击球事件。"""
+        i = bisect.bisect_right(hit_frames_sorted, f0)
+        return i < len(hit_frames_sorted) and hit_frames_sorted[i] < f1
+
+    def _same_half_streak_at(f_i):
+        """以 f_i 这一跳结尾的连续同侧落点, 相邻落点之间不能有击球事件。
+
+        落点含台内(bounce)与台外(bounce_out), 侧别按球网线划分;
+        达到 SAME_HALF_END_COUNT 次返回该侧, 否则返回 None。
+        """
+        f_i = int(f_i)
+        if f_i not in landing_sides:
+            return None
+        i = bisect.bisect_left(landings_sorted, f_i)
+        if i < 0 or i >= len(landings_sorted) or landings_sorted[i] != f_i:
+            return None
+        if i + 1 < SAME_HALF_END_COUNT:
+            return None
+        seq = landings_sorted[i - SAME_HALF_END_COUNT + 1:i + 1]
+        side0 = landing_sides[seq[0]]
+        if any(landing_sides[f] != side0 for f in seq[1:]):
+            return None
+        if seq[-1] - seq[0] > int(round(fps * 4.0)):
+            return None
+        for a, b in zip(seq, seq[1:]):
+            if _has_hit_between(a, b):
+                return None
+        return side0
 
     def _recent_avg_speed(buf, frame_idx, win_frames):
         lo_frame = frame_idx - win_frames
@@ -4652,7 +4739,6 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
             prev_side_l2 = None
             last_cut_frame = frame_idx
             out_of_table_run = 0
-            same_half_count, last_bounce_half = 0, None
             pending_fault = None
             traj_buffer.clear()
             if idle_bounces:
@@ -4736,7 +4822,6 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                                  "bounces": [], "end_ball_side": None}
                 rally_state = RallyState.IN_PLAY
                 slow_run_frames = out_of_table_run = 0
-                same_half_count, last_bounce_half = 0, None
                 pending_fault = None
                 no_bounce_last_frame = frame_idx
                 idle_bounces.clear()
@@ -4846,24 +4931,21 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 if sh_idx >= 0 and shots_list[sh_idx]["cam_id"] is None:
                     if missing_ball_frames >= CLOSEUP_END_WAIT:
                         end_by_closeup = True
-            # 落点状态机: ① 同半台连续落点 SAME_HALF_END_COUNT 次 → 结束;
-            # ② 球台连续无新落点超时 → 结束
+            # 落点状态机: ① 同侧连续落点(台内+台外, 相邻之间无击球) → 结束;
+            #             ② 球台连续无新落点超时 → 结束
             end_by_same_half = False
             end_by_no_bounce = False
+            streak_side = _same_half_streak_at(frame_idx)
+            if streak_side is not None:
+                if debug:
+                    log(f"  同侧连续 {SAME_HALF_END_COUNT} 跳(无击球) @{frame_idx} "
+                        f"side={streak_side}")
+                end_by_same_half = True
             if entry is not None:
                 bh = bounce_halves.get(frame_idx)
                 if bh is not None:
                     current_rally["bounce_seen"] = True
                     no_bounce_last_frame = frame_idx
-                    if bh == last_bounce_half:
-                        same_half_count += 1
-                    else:
-                        same_half_count, last_bounce_half = 1, bh
-                    if same_half_count >= SAME_HALF_END_COUNT:
-                        if debug:
-                            log(f"  同半台连续 {SAME_HALF_END_COUNT} 跳 @{frame_idx} "
-                                f"half={bh} count={same_half_count}")
-                        end_by_same_half = True
             # 无落点超时不依赖球是否被检测到: 球丢失(漏检/出画)期间同样计时
             if (bounce_halves and no_bounce_last_frame is not None and
                     frame_idx - no_bounce_last_frame >= NO_BOUNCE_FRAMES):
@@ -4933,7 +5015,6 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 rally_state = RallyState.IDLE
                 current_rally = None
                 slow_run_frames = out_of_table_run = 0
-                same_half_count, last_bounce_half = 0, None
                 no_bounce_last_frame = None
                 prev_side = side
                 if NET_START_ENABLED:
