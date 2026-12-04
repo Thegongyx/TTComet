@@ -4315,16 +4315,21 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
                                    "hitter_table_xy": None, "source": "out"})
         if ev_type is None and (f - last_bounce_frame) >= 2 and (f - last_hit_frame) >= hit_cooldown_frames:
             vx_prev, vx_next = x - x_p, x_n - x
+            vy_prev_h, vy_next_h = y - y_p, y_n - y
             is_vx_flip = (vx_prev * vx_next < 0 and abs(vx_prev) > 2.0 and abs(vx_next) > 2.0)
+            # 击球必须伴随方向反转: 球被向上击起 (vy 正->负) 或横向折返 (vx 反号);
+            # 只有"球拍近 + 速度变化"会把球从拍旁飞过误判成击球。
+            dir_reversed = ((vy_prev_h > 0.05 and vy_next_h < -0.05) or is_vx_flip)
             r_match = _find_nearby_racket(f, x, y)
             is_racket_hit = False
             if r_match is not None:
                 r_dist, r_rec = r_match
-                dv = math.hypot(vx_next - vx_prev, vy_next - vy_prev)
+                dv = math.hypot(vx_next - vx_prev, vy_next_h - vy_prev_h)
                 # 拍面近 + 速度必须真的折返: 仅靠拍速(snorm)会把"球从拍旁飞过"当成击球
-                if r_dist <= max(14.0, 1.50 * r_rec["diag"]) and dv > 1.2:
+                if (r_dist <= max(14.0, 1.50 * r_rec["diag"])
+                        and dv > 1.2 and dir_reversed):
                     is_racket_hit = True
-            if (is_vx_flip or is_racket_hit) and _in_hit_zone(x, y):
+            if (is_vx_flip or is_racket_hit) and dir_reversed and _in_hit_zone(x, y):
                 ev_type = "hit"
                 last_hit_frame = f
                 spd = speed_kmh(f_p, f_n, pts[i - 1], pts[i + 1])
@@ -4435,6 +4440,7 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
     events_by_frame = defaultdict(list)
     for ev in (events or []):
         events_by_frame[int(ev["frame"])].append(ev)
+    events_sorted_all = sorted(events or [], key=lambda e: int(e.get("frame", 0)))
     _HIT_RANK = {"high": 3, "medium": 2, "low": 1}
     if debug:
         _n_out = sum(1 for ev in (events or []) if ev.get("type") == "bounce_out")
@@ -4639,6 +4645,35 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
             if first_b is not None and first_b.get("half") == h_side:
                 return ("own_side_bounce", _opposite_side(h_side))
         return None
+
+    END_CONFIRM_FRAMES = max(12, int(round(fps * 0.5)))
+
+    def _rally_continues_after(f_i):
+        """判定帧之后 END_CONFIRM_FRAMES 内若还有击球或交叉落点, 说明回合未结束。
+
+        所有结束判定统一复核: 只在"判定点之后短时间内确实没有对拉"时才结束。
+        """
+        if current_rally is None:
+            return False
+        last_half = None
+        for b in reversed(current_rally.get("bounces") or []):
+            if int(b.get("frame", -1)) <= f_i:
+                last_half = b.get("half")
+                break
+        for ev in events_sorted_all:
+            ef = int(ev.get("frame", -1))
+            if ef <= f_i:
+                continue
+            if ef - f_i > END_CONFIRM_FRAMES:
+                break
+            typ = ev.get("type")
+            if typ == "hit":
+                return True
+            if typ == "bounce" and ev.get("half"):
+                if last_half is not None and ev["half"] != last_half:
+                    return True
+                last_half = ev.get("half")
+        return False
 
     def _ball_side(x, y, f_i=None, deadband=0.0):
         g_cur = _geo_for_frame(f_i) if is_multi else table_geo
@@ -4950,8 +4985,18 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
             if (bounce_halves and no_bounce_last_frame is not None and
                     frame_idx - no_bounce_last_frame >= NO_BOUNCE_FRAMES):
                 end_by_no_bounce = True
-            if (end_by_lost or end_by_slow or end_by_out or end_by_same_half
-                    or end_by_no_bounce or end_by_closeup or point_loss is not None):
+            _end_triggered = (end_by_lost or end_by_slow or end_by_out or end_by_same_half
+                              or end_by_no_bounce or end_by_closeup or point_loss is not None)
+            if _end_triggered and _rally_continues_after(frame_idx):
+                # 统一复核: 判定点之后 0.5s 内仍有击球/交叉落点 → 上一判定作废
+                if debug:
+                    log(f"  ↩️ 撤销结束判定 @{frame_idx}: 之后仍有击球/交叉落点")
+                point_loss = None
+                end_by_lost = end_by_slow = end_by_out = False
+                end_by_same_half = end_by_no_bounce = end_by_closeup = False
+                pending_fault = None
+                _end_triggered = False
+            if _end_triggered:
                 # 待定判罚还没被推翻就赶上别的结束条件 (如球丢失): 以判罚为准
                 pf_used = None
                 if point_loss is None and pending_fault is not None:
