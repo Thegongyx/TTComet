@@ -3822,7 +3822,7 @@ def infer_point_winner(rally):
     reason = rally.get("ended_reason")
     unknown = {"winner_side": None, "loser_side": None,
                "point_reason": reason or "unknown", "confidence": "none"}
-    if reason in ("camera_cut_closeup", "video_end", "gap_split"):
+    if reason in ("camera_cut_closeup", "video_end", "gap_split", "strong_serve"):
         return unknown
 
     last_hit = rally.get("last_hit") or {}
@@ -4425,7 +4425,8 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                    out_of_table_timeout=1.0, no_bounce_timeout=2.0,
                    bounce_halves=None, net_center_x_hint=None,
                    cam_timeline=None, rally_start_mode="auto", debug=False,
-                   events=None, ball_radius=0.0):
+                   events=None, ball_radius=0.0, racket_by_frame=None,
+                   players_by_frame=None):
     if not filled_track or fps <= 0:
         return []
     is_multi = bool(cam_timeline and cam_timeline.get("is_multi"))
@@ -4646,7 +4647,7 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 return ("own_side_bounce", _opposite_side(h_side))
         return None
 
-    END_CONFIRM_FRAMES = max(12, int(round(fps * 0.5)))
+    END_CONFIRM_FRAMES = max(12, int(round(fps * 0.2)))
 
     def _rally_continues_after(f_i):
         """判定帧之后 END_CONFIRM_FRAMES 内若还有击球或交叉落点, 说明回合未结束。
@@ -4742,6 +4743,139 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
             if _has_hit_between(a, b):
                 return None
         return side0
+
+    # ---- 强发球检测: 静默 → 触拍(球下落) → 本方台 → 对方台 ----
+    # 发球前必然有一段"没有任何落点/击球"的静默期; 相持中不会出现这种空档,
+    # 因此该序列能可靠区分「上一分已经结束但没被识别」和真正的连续对拉。
+    SERVE_QUIET_FRAMES = max(12, int(round(fps * 0.5)))
+    SERVE_DROP_FRAMES = max(8, int(round(fps * 0.5)))   # 触拍前观察下降段的窗口
+    SERVE_MIN_DROP_PX = 10.0       # 到触拍时的最小下降高度
+    SERVE_NEAR_PLAYER_RATIO = 0.75  # 下落全程"球在球员/球拍附近"的帧占比
+    # 触拍到第一跳的最小间隔: 发球时球被击出后要先飞过一小段才落台,
+    # 2~3 帧内的"击球+同侧落点"其实是同一次触球被重复检出, 不是发球。
+    SERVE_MIN_HIT_TO_BOUNCE = max(4, int(round(fps * 0.08)))
+    table_bounces_sorted = [
+        ev for ev in events_sorted_all
+        if ev.get("type") == "bounce" and ev.get("half") in ("FAR", "NEAR")]
+    _tb_frames = [int(ev.get("frame", 0)) for ev in table_bounces_sorted]
+
+    def _ball_near_player(f, bx, by):
+        """球是否在某个球员/球拍附近 (抛球时球始终悬在该球员身上方)。"""
+        pm = (players_by_frame or {}).get(f) or {}
+        for rec in pm.values():
+            bb = rec.get("bbox")
+            if not bb:
+                continue
+            x0, y0, x1, y1 = float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3])
+            w = max(10.0, x1 - x0)
+            h = max(10.0, y1 - y0)
+            # 水平落在球员身形范围内 (左右各放宽 0.6 个身宽), 竖直允许高出头顶
+            if (x0 - 0.6 * w) <= bx <= (x1 + 0.6 * w) and by >= (y0 - 1.5 * h):
+                return True
+        for df in (0, -1, 1):
+            for r in ((racket_by_frame or {}).get(f + df) or []):
+                if math.hypot(bx - r["cx"], by - r["cy"]) <= max(24.0, 3.5 * r["diag"]):
+                    return True
+        return False
+
+    def _serve_drop_ok(f_i):
+        """触拍前的一段: 球持续下落, 且全程都在球员/球拍附近。
+
+        抛球的上升段在数据层就看不到 —— 球被托起时几乎静止, 会被建轨阶段的
+        "静止球过滤"剔除, 只有真正落下(速度变大)才重新进入轨迹。因此这里只
+        验证下降段; "这是抛起来的球"由 0.5s 静默期 + 触拍前的球拍接触共同约束。
+        """
+        ys, near = [], []
+        for f in range(max(0, f_i - SERVE_DROP_FRAMES), f_i):
+            e = ball_lookup.get(f)
+            if e is None:
+                continue
+            bx, by = float(e[0][0]), float(e[0][1])
+            ys.append(by)
+            near.append(_ball_near_player(f, bx, by))
+        if len(ys) < 3:
+            return False, {"n": len(ys)}
+        drop = ys[-1] - ys[0]
+        ups = sum(1 for a, b in zip(ys, ys[1:]) if b < a - 0.5)
+        near_ratio = sum(1 for v in near if v) / len(near)
+        ok = (drop >= SERVE_MIN_DROP_PX
+              and ups <= max(1, len(ys) // 5)
+              and near_ratio >= SERVE_NEAR_PLAYER_RATIO)
+        return ok, {"n": len(ys), "drop": round(drop, 1),
+                    "near": round(near_ratio, 2), "ups": ups}
+
+    def _strong_serve_at(f_i):
+        """以 f_i 这一跳(对方半台)收尾的强发球序列, 命中返回信息 dict。
+
+        判据(全部满足):
+          1. 触拍前 0.5s 内没有任何落点/击球事件 (静默期);
+          2. 触拍前球在拍前从高向下掉;
+          3. 触拍是拍面接触 (hit_conf high/medium);
+          4. 第一跳落在发球方自己半台 (台内);
+          5. 第二跳落在对方半台 (台内), 两跳之间没有击球。
+        """
+        f_i = int(f_i)
+        i = bisect.bisect_left(_tb_frames, f_i)
+        if i <= 0 or i >= len(_tb_frames) or _tb_frames[i] != f_i:
+            return None
+        b2 = table_bounces_sorted[i]
+        b1 = table_bounces_sorted[i - 1]
+        h1, h2 = b1.get("half"), b2.get("half")
+        if h1 not in ("FAR", "NEAR") or h2 not in ("FAR", "NEAR") or h1 == h2:
+            return None
+        if b1.get("adopted") not in ("strict", "edge"):
+            return None
+        if b2.get("adopted") != "strict":
+            return None
+        f1, f2 = int(b1["frame"]), int(b2["frame"])
+        if f2 - f1 > int(round(fps * 1.2)):
+            return None
+        if _has_hit_between(f1, f2):
+            return None
+        j = bisect.bisect_right(hit_frames_sorted, f1) - 1
+        if j < 0:
+            return None
+        fh = hit_frames_sorted[j]
+        if f1 - fh > int(round(fps * 1.0)) or f1 - fh < SERVE_MIN_HIT_TO_BOUNCE:
+            return None
+        serve_hit = None
+        for ev in events_by_frame.get(fh, []):
+            if ev.get("type") == "hit":
+                serve_hit = ev
+                break
+        if serve_hit is None:
+            return None
+        if serve_hit.get("hit_conf") not in ("high", "medium"):
+            return None
+        if serve_hit.get("hit_side") not in (None, h1):
+            return None
+        # 静默期: 触拍前 SERVE_QUIET_FRAMES 内不能有任何落点/击球
+        lo = fh - SERVE_QUIET_FRAMES
+        for ev in events_sorted_all:
+            ef = int(ev.get("frame", -1))
+            if ef >= fh:
+                break
+            if ef < lo:
+                continue
+            if ev.get("type") in ("bounce", "bounce_out", "hit"):
+                return None
+        # 触拍前最后一个事件帧 → 上一回合的真正结束点
+        prev_ev_f = lo if lo > 0 else 0
+        for ev in events_sorted_all:
+            ef = int(ev.get("frame", -1))
+            if ef >= lo:
+                break
+            if ev.get("type") in ("bounce", "bounce_out", "hit"):
+                prev_ev_f = ef
+        _desc_ok, _desc = _serve_drop_ok(fh)
+        if debug and _desc.get("n"):
+            log(f"    [发球候选{'✅' if _desc_ok else '❌'}] @{f2} 触拍={fh} "
+                f"下落{_desc.get('drop')}px 靠人{_desc.get('near')} "
+                f"反升{_desc.get('ups')}帧 ({_desc.get('n')}帧)")
+        if not _desc_ok:
+            return None
+        return {"hit_frame": fh, "own_bounce": f1, "opp_bounce": f2,
+                "side": h1, "prev_event_frame": prev_ev_f, "desc": _desc}
 
     def _recent_avg_speed(buf, frame_idx, win_frames):
         lo_frame = frame_idx - win_frames
@@ -4880,6 +5014,50 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 continue
             _consume_rally_events(frame_idx)
             point_loss_end_f = frame_idx
+            # —— 强发球切分 —— 回合仍在进行, 但检测到一次完整发球(静默→触拍→本方台→对方台),
+            # 说明上一分其实已经结束、只是没被识别: 就地结束上一回合, 立刻从发球开始新回合。
+            _serve = _strong_serve_at(frame_idx)
+            if (_serve is not None
+                    and _serve["hit_frame"] > int(current_rally["start_frame"])
+                    and _serve["own_bounce"] > int(current_rally["start_frame"])):
+                _prev_end = max(int(current_rally["start_frame"]),
+                                int(_serve["prev_event_frame"]))
+                current_rally["bounces"] = [
+                    b for b in (current_rally.get("bounces") or [])
+                    if int(b.get("frame", -1)) <= _prev_end]
+                _lh = current_rally.get("last_hit") or {}
+                if int(_lh.get("frame", 0)) > _prev_end:
+                    current_rally["last_hit"] = None
+                current_rally["end_frame"] = _prev_end
+                current_rally["end"] = _prev_end / fps
+                current_rally["start"] = current_rally["start_frame"] / fps
+                current_rally["end_ball_side"] = _last_real_ball_side(_prev_end)
+                _finalize_rally(rallies, current_rally, "strong_serve", rally_min_duration)
+                if debug:
+                    _d = _serve.get("desc") or {}
+                    log(f"  🔔 强发球 @{frame_idx}: 触拍 {_serve['hit_frame']} · "
+                        f"本方台 {_serve['own_bounce']}({_serve['side']}) · "
+                        f"对方台 {_serve['opp_bounce']} · "
+                        f"下落 {_d.get('drop')}px/靠人 {_d.get('near')} "
+                        f"→ 上一回合结束 @{_prev_end}")
+                rally_num += 1
+                _new_start = int(_serve["own_bounce"])
+                current_rally = {"start_frame": _new_start, "end_frame": frame_idx,
+                                 "crossed_net": True, "start_reason": "strong_serve",
+                                 "bounce_seen": True, "bounce_floor": _new_start,
+                                 "last_hit": None, "first_hit": None,
+                                 "bounces": [], "end_ball_side": None}
+                rally_state = RallyState.IN_PLAY
+                slow_run_frames = out_of_table_run = 0
+                pending_fault = None
+                no_bounce_last_frame = frame_idx
+                idle_bounces.clear()
+                for fr in range(int(_serve["hit_frame"]), frame_idx + 1):
+                    _consume_rally_events(fr, min_bounce_frame=_new_start)
+                prev_side = side
+                if NET_START_ENABLED:
+                    prev_side_l2 = side_l2
+                continue
             # —— 待定判罚复核 —— 记下 own_side_bounce / serve_fault 后不立即结束:
             # 若随后出现"新击球"或"落到对方半台", 说明这一拍其实过网了, 撤销判罚;
             # 0.8s 内没有反证才真正结束 (回填到判罚帧)。
@@ -4988,7 +5166,7 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
             _end_triggered = (end_by_lost or end_by_slow or end_by_out or end_by_same_half
                               or end_by_no_bounce or end_by_closeup or point_loss is not None)
             if _end_triggered and _rally_continues_after(frame_idx):
-                # 统一复核: 判定点之后 0.5s 内仍有击球/交叉落点 → 上一判定作废
+                # 统一复核: 判定点之后 0.2s 内仍有击球/交叉落点 → 上一判定作废
                 if debug:
                     log(f"  ↩️ 撤销结束判定 @{frame_idx}: 之后仍有击球/交叉落点")
                 point_loss = None
@@ -6753,7 +6931,9 @@ def main():
                                  no_bounce_timeout=args.no_bounce_timeout,
                                  rally_start_mode=args.rally_start,
                                  debug=args.debug, events=events,
-                                 ball_radius=ball_radius)
+                                 ball_radius=ball_radius,
+                                 racket_by_frame=pr_data["racket_by_frame"],
+                                 players_by_frame=pr_data["players_by_frame"])
         assign_scores(rallies, log=log, debug=args.debug)
         cut_frames_for_render = None
     else:
@@ -6789,7 +6969,9 @@ def main():
                                  cam_timeline=cam_timeline,
                                  rally_start_mode=args.rally_start,
                                  debug=args.debug, events=events,
-                                 ball_radius=ball_radius)
+                                 ball_radius=ball_radius,
+                                 racket_by_frame=pr_data["racket_by_frame"],
+                                 players_by_frame=pr_data["players_by_frame"])
         assign_scores(rallies, log=log, debug=args.debug)
         cut_frames_for_render = cam_timeline["cut_frames"]
     log(f"   回合: {len(rallies)}, 事件: {len(events)}")
