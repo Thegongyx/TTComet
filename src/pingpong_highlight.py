@@ -307,6 +307,17 @@ def parse_args():
                    help="球连续丢失该秒数则回合以 ball_lost 结束 (默认 1.5, 高球漏检多可调大)")
     p.add_argument("--no-bounce-timeout", type=float, default=3.0,
                    help="回合内球台连续该秒数无新落点则回合结束 (默认 3.0)")
+    p.add_argument("--near-player-timeout", type=float, default=1.0,
+                   help="连续该秒数「球贴着球员 或 根本没有球」且贴身占比达标 → 判回合结束"
+                        "(捡球间隙, 默认 1.0)")
+    p.add_argument("--near-player-held-ratio", type=float, default=0.15,
+                   help="上条窗口内「球真正贴人」的最低帧占比 (0~1, 默认 0.15); "
+                        "用它与纯漏检的 ball_lost 区隔")
+    p.add_argument("--end-confirm-window", type=float, default=0.2,
+                   help="结束判定后的复核窗口(秒): 窗口内若还有击球/交叉落点则撤销结束 (默认 0.2)")
+    p.add_argument("--fault-confirm-window", type=float, default=0.8,
+                   help="own_side_bounce 待定判罚的确认窗口(秒): 窗口内出现新击球或对侧落点则撤销 "
+                        "(默认 0.8)")
     p.add_argument("--rally-start", default="auto", choices=["bounce", "auto"],
                    help="回合起点判定: auto=落点不足时用「过网+活跃球」兜底开回合(默认); "
                         "bounce=仅依赖两半台落点(旧行为)")
@@ -3822,7 +3833,8 @@ def infer_point_winner(rally):
     reason = rally.get("ended_reason")
     unknown = {"winner_side": None, "loser_side": None,
                "point_reason": reason or "unknown", "confidence": "none"}
-    if reason in ("camera_cut_closeup", "video_end", "gap_split", "strong_serve"):
+    if reason in ("camera_cut_closeup", "video_end", "gap_split", "strong_serve",
+                  "ball_near_player"):
         return unknown
 
     last_hit = rally.get("last_hit") or {}
@@ -3861,9 +3873,6 @@ def infer_point_winner(rally):
         return {"winner_side": _opposite_side(h_side), "loser_side": h_side,
                 "point_reason": "hit_out_first_landing",
                 "confidence": "high" if h_conf == "high" else "medium"}
-    if reason == "serve_fault":
-        return {"winner_side": _opposite_side(h_side), "loser_side": h_side,
-                "point_reason": "serve_fault", "confidence": "medium"}
 
     if serve_like:
         # 发球第一跳允许落在自己半台, 先去掉这一跳再按普通回合判断
@@ -3916,7 +3925,7 @@ def infer_point_winner(rally):
                 "point_reason": "no_cross",
                 "confidence": "medium" if h_conf == "high" else "low"}
 
-    if reason in ("ball_out_of_table", "ball_too_slow", "ball_lost", "no_bounce"):
+    if reason in ("ball_too_slow", "ball_lost", "no_bounce"):
         return {"winner_side": _opposite_side(h_side), "loser_side": h_side,
                 "point_reason": "hit_error", "confidence": "low"}
     return unknown
@@ -4423,6 +4432,8 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                    rally_lost_timeout=1.0, rally_min_duration=0.6, pre_roll_sec=1.0,
                    slow_speed_window_sec=1.0, slow_speed_min_in_play_sec=0.8,
                    out_of_table_timeout=1.0, no_bounce_timeout=2.0,
+                   near_player_timeout=1.0, near_player_held_ratio=0.15,
+                   end_confirm_window=0.2, fault_confirm_window=0.8,
                    bounce_halves=None, net_center_x_hint=None,
                    cam_timeline=None, rally_start_mode="auto", debug=False,
                    events=None, ball_radius=0.0, racket_by_frame=None,
@@ -4451,7 +4462,7 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
     def _better_hit(a, b):
         # 同一拍内 (击球冷却窗口内) 的重复检测择优; 时间上更晚的击球必然是新的
         # 一拍, 必须替换 last_hit, 否则 last_hit 会停留在旧拍上, 导致
-        # own_side_bounce / serve_fault / out_first_landing 用错击球方。
+        # own_side_bounce / out_first_landing 用错击球方。
         if int(a.get("frame", -1)) - int(b.get("frame", -1)) >= max(3, int(round(fps * 0.16))):
             return True
         ra, rb = _HIT_RANK.get(a.get("hit_conf"), 0), _HIT_RANK.get(b.get("hit_conf"), 0)
@@ -4498,7 +4509,6 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
     START_CUT_GUARD_FRAMES = max(1, int(round(fps * 0.2)))
     NET_SIDE_DEADBAND_RATIO = 0.04      # 死区 = 网长 × 4%, 约 15~20px
     NET_CENTER_DEADBAND_PX = 15.0       # 无网线时按画面 x 中心死区
-    OUT_OF_TABLE_FRAMES = max(1, int(round(fps * out_of_table_timeout)))
     NO_BOUNCE_FRAMES = max(1, int(round(fps * no_bounce_timeout)))
     BOUNCE_START_WINDOW_FRAMES = max(1, int(round(fps * 2.0)))
     if debug:
@@ -4523,11 +4533,13 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
         if prior_cuts:
             last_cut_frame = max(prior_cuts)
     slow_run_frames = 0
-    out_of_table_run = 0
+    near_player_run = 0
+    near_player_held = 0
+    far_gap_run = 0
     no_bounce_last_frame = None
-    # 待定判罚: own_side_bounce / serve_fault 先记账, 允许被后续球路推翻 (见 below)
+    # 待定判罚: own_side_bounce 先记账, 允许被后续球路推翻 (见 below)
     pending_fault = None
-    fault_confirm_frames = max(6, int(round(fps * 0.8)))
+    fault_confirm_frames = max(6, int(round(fps * max(0.0, float(fault_confirm_window)))))
     rallies = []
     traj_buffer = deque(maxlen=max(PRE_ROLL_FRAMES * 3, int(fps * 6)))
     idle_bounces = deque()
@@ -4615,14 +4627,6 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                      and b.get("adopted") in ("strict", "edge")]
             if not prior:
                 return ("out_first_landing", _opposite_side(h_side))
-            if serve_like:
-                own = [b for b in post if b.get("half") == h_side
-                       and b.get("adopted") in ("strict", "edge")]
-                good = [b for b in post if b.get("half") != h_side
-                        and b.get("adopted") in ("strict", "edge")]
-                # 发球先落自己半台、之后直接出界: 发球失误
-                if own and not good:
-                    return ("serve_fault", _opposite_side(h_side))
 
         # 同侧连续落点(台内+台外, 相邻之间无击球) 达到 SAME_HALF_END_COUNT 次:
         # 该侧球员没接到。必须由当前帧这一跳触发, 不能用 pre-roll 的历史落点凑数。
@@ -4634,20 +4638,17 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
         if not any(int(b.get("frame", -1)) == int(f_i) for b in all_b):
             return None
         first_b = post[0] if post else None
-        if serve_like:
-            # 发球: 第一跳允许自己半台; 前两跳都在自己半台 = 发球失误
-            if (len(post) >= 2
-                    and post[0].get("half") == h_side
-                    and post[1].get("half") == h_side):
-                return ("serve_fault", _opposite_side(h_side))
-        else:
+        # 发球的第一跳允许落在自己半台, 因此 serve_like 不做「落回自己半台」判罚。
+        # (原「发球前两跳都在自己半台 = 发球失误」已删除: 同一次弹跳被两个通道
+        #  重复检出时会误判, 实测 49510/49517 相隔 7 帧被当成双跳。)
+        if not serve_like:
             # 普通还击: 只有「击球后的第一落点」在自己半台才是失误;
             # 后续落到自己半台的球是对方还击后的正常回球, 不能据此结束回合。
             if first_b is not None and first_b.get("half") == h_side:
                 return ("own_side_bounce", _opposite_side(h_side))
         return None
 
-    END_CONFIRM_FRAMES = max(12, int(round(fps * 0.2)))
+    END_CONFIRM_FRAMES = max(12, int(round(fps * max(0.0, float(end_confirm_window)))))
 
     def _rally_continues_after(f_i):
         """判定帧之后 END_CONFIRM_FRAMES 内若还有击球或交叉落点, 说明回合未结束。
@@ -4778,6 +4779,24 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                     return True
         return False
 
+    def _ball_held_by_player(f_i, bx, by):
+        """球是否已经到球员身上 (捡球/拿在手里), 用于判「这一分结束了」。
+
+        比 _ball_near_player 更严: 球必须落在球员身形方框内(四边各放宽一点),
+        不含头顶上方的抛球区、也不含球拍附近的击球区。
+        """
+        pm = (players_by_frame or {}).get(f_i) or {}
+        for rec in pm.values():
+            bb = rec.get("bbox")
+            if not bb:
+                continue
+            x0, y0, x1, y1 = float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3])
+            w = max(10.0, x1 - x0)
+            h = max(10.0, y1 - y0)
+            if (x0 - 0.15 * w) <= bx <= (x1 + 0.15 * w) and (y0 - 0.15 * h) <= by <= (y1 + 0.15 * h):
+                return True
+        return False
+
     def _serve_drop_ok(f_i):
         """触拍前的一段: 球持续下落, 且全程都在球员/球拍附近。
 
@@ -4900,6 +4919,17 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
         return n_real / len(pts), n_real
 
     CLOSEUP_END_WAIT = max(4, int(round(fps * 0.35)))
+    # 连续该时长「球贴着球员 或 根本没有球」→ 这一分已经结束(捡球/发球间隙)
+    NEAR_PLAYER_END_FRAMES = max(8, int(round(fps * max(0.0, float(near_player_timeout)))))
+    # 窗口内至少这么多比例的帧, 球必须真的在球员身边(真检/补帧都算)。
+    # 用来和 ball_lost(纯漏检) 区隔: 只有球确实到过球员身上才算"捡球"。
+    NEAR_PLAYER_HELD_RATIO = max(0.0, min(1.0, float(near_player_held_ratio)))
+    # 容忍连续这么多帧被判"远处"而不打断计数(球贴人时位置常在框边外抖一帧)
+    NEAR_PLAYER_MAX_FAR_GAP = 2
+    near_player_run = 0
+    near_player_held = 0
+    near_run_start = 0
+    far_gap_run = 0
 
     for frame_idx in range(first_frame, last_frame + 1):
         # 多机位切镜边界自适应重置: 保持进行中回合不断裂, 但清空依赖旧相机坐标系的方位/走廊/速度差分缓存
@@ -4907,7 +4937,6 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
             prev_side = None
             prev_side_l2 = None
             last_cut_frame = frame_idx
-            out_of_table_run = 0
             pending_fault = None
             traj_buffer.clear()
             if idle_bounces:
@@ -4990,7 +5019,11 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                                  "last_hit": None, "first_hit": None,
                                  "bounces": [], "end_ball_side": None}
                 rally_state = RallyState.IN_PLAY
-                slow_run_frames = out_of_table_run = 0
+                slow_run_frames = 0
+                near_player_run = 0
+                near_player_held = 0
+                far_gap_run = 0
+                near_run_start = frame_idx
                 pending_fault = None
                 no_bounce_last_frame = frame_idx
                 idle_bounces.clear()
@@ -5048,7 +5081,11 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                                  "last_hit": None, "first_hit": None,
                                  "bounces": [], "end_ball_side": None}
                 rally_state = RallyState.IN_PLAY
-                slow_run_frames = out_of_table_run = 0
+                slow_run_frames = 0
+                near_player_run = 0
+                near_player_held = 0
+                far_gap_run = 0
+                near_run_start = frame_idx
                 pending_fault = None
                 no_bounce_last_frame = frame_idx
                 idle_bounces.clear()
@@ -5058,7 +5095,7 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 if NET_START_ENABLED:
                     prev_side_l2 = side_l2
                 continue
-            # —— 待定判罚复核 —— 记下 own_side_bounce / serve_fault 后不立即结束:
+            # —— 待定判罚复核 —— 记下 own_side_bounce 后不立即结束:
             # 若随后出现"新击球"或"落到对方半台", 说明这一拍其实过网了, 撤销判罚;
             # 0.8s 内没有反证才真正结束 (回填到判罚帧)。
             if pending_fault is not None:
@@ -5089,7 +5126,7 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                     point_loss = None
             else:
                 point_loss = _point_loss_now(frame_idx)
-            if (point_loss is not None and point_loss[0] in ("own_side_bounce", "serve_fault")
+            if (point_loss is not None and point_loss[0] == "own_side_bounce"
                     and point_loss_end_f == frame_idx):
                 _lh = current_rally.get("last_hit", {}) or {}
                 pending_fault = {"reason": point_loss[0], "frame": frame_idx,
@@ -5124,20 +5161,33 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                     slow_run_frames = 0
                 if slow_run_frames >= SLOW_WIN_FRAMES:
                     end_by_slow = True
-            end_by_out = False
-            corridor_cur = ((_geo_for_frame(frame_idx) or {}).get("corridor")
-                            if is_multi else corridor)
-            if corridor_cur is not None:
-                if entry is not None:
-                    if _point_in_corridor((bx, by), corridor_cur):
-                        out_of_table_run = 0
-                    else:
-                        out_of_table_run += 1
-                elif out_of_table_run > 0:
-                    # 球丢失前已在走廊外 → 视为朝走廊外飞走(出台), 丢失期间继续累计
-                    out_of_table_run += 1
-                if out_of_table_run >= OUT_OF_TABLE_FRAMES:
-                    end_by_out = True
+            # 连续 1s 内每帧都是「球贴着球员」或「根本没有球」, 且窗口内至少 15% 的帧
+            # 球确实在球员身边(真检或补帧都算) → 判这一分结束。
+            # 容忍连续 <=2 帧的"远处"抖动: 球贴人时位置常被判在框边外一两帧。
+            if entry is None:
+                if near_player_run == 0:
+                    near_run_start = frame_idx
+                near_player_run += 1
+                far_gap_run = 0
+            elif _ball_held_by_player(frame_idx, bx, by):
+                if near_player_run == 0:
+                    near_run_start = frame_idx
+                near_player_run += 1
+                near_player_held += 1
+                far_gap_run = 0
+            else:
+                far_gap_run += 1
+                if far_gap_run > NEAR_PLAYER_MAX_FAR_GAP:
+                    near_player_run = 0
+                    near_player_held = 0
+                    far_gap_run = 0
+            end_by_near_player = (
+                near_player_run >= NEAR_PLAYER_END_FRAMES
+                and near_player_held >= max(
+                    1, int(round(near_player_run * NEAR_PLAYER_HELD_RATIO))))
+            if end_by_near_player and debug:
+                log(f"  🖐️ 连续 {near_player_run} 帧无球/贴人 @{frame_idx} "
+                    f"(贴身 {near_player_held} 帧) → 判回合结束")
             end_by_closeup = False
             if is_multi and 0 <= frame_idx < len(shot_of_frame):
                 sh_idx = int(shot_of_frame[frame_idx])
@@ -5163,15 +5213,17 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
             if (bounce_halves and no_bounce_last_frame is not None and
                     frame_idx - no_bounce_last_frame >= NO_BOUNCE_FRAMES):
                 end_by_no_bounce = True
-            _end_triggered = (end_by_lost or end_by_slow or end_by_out or end_by_same_half
-                              or end_by_no_bounce or end_by_closeup or point_loss is not None)
+            _end_triggered = (end_by_lost or end_by_slow or end_by_same_half
+                              or end_by_no_bounce or end_by_closeup
+                              or end_by_near_player or point_loss is not None)
             if _end_triggered and _rally_continues_after(frame_idx):
                 # 统一复核: 判定点之后 0.2s 内仍有击球/交叉落点 → 上一判定作废
                 if debug:
                     log(f"  ↩️ 撤销结束判定 @{frame_idx}: 之后仍有击球/交叉落点")
                 point_loss = None
-                end_by_lost = end_by_slow = end_by_out = False
+                end_by_lost = end_by_slow = False
                 end_by_same_half = end_by_no_bounce = end_by_closeup = False
+                end_by_near_player = False
                 pending_fault = None
                 _end_triggered = False
             if _end_triggered:
@@ -5193,8 +5245,8 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                     end_reason = "camera_cut_closeup"
                 elif end_by_no_bounce:
                     end_reason = "no_bounce"
-                elif end_by_out:
-                    end_reason = "ball_out_of_table"
+                elif end_by_near_player:
+                    end_reason = "ball_near_player"
                 elif end_by_lost:
                     end_reason = "ball_lost"
                 else:
@@ -5213,15 +5265,9 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                             break
                 elif end_by_no_bounce:
                     end_f = no_bounce_last_frame  # 回退到最后一次落点帧, 裁掉无落点空窗
-                elif end_by_out:
-                    end_f = frame_idx
-                    for f in range(frame_idx, current_rally["start_frame"] - 1, -1):
-                        e = ball_lookup.get(f)
-                        c_f = ((_geo_for_frame(f) or {}).get("corridor")
-                               if is_multi else corridor)
-                        if e is not None and _point_in_corridor((e[0][0], e[0][1]), c_f):
-                            end_f = f
-                            break
+                elif end_by_near_player:
+                    # 结束点回退到「球开始贴人/消失」的那一帧, 剪掉捡球画面
+                    end_f = max(current_rally["start_frame"], near_run_start)
                 elif end_by_lost and missing_ball_frames > 0:
                     end_f = current_rally["start_frame"]
                     for f in range(frame_idx - missing_ball_frames, current_rally["start_frame"] - 1, -1):
@@ -5237,7 +5283,10 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 _finalize_rally(rallies, current_rally, end_reason, rally_min_duration)
                 rally_state = RallyState.IDLE
                 current_rally = None
-                slow_run_frames = out_of_table_run = 0
+                slow_run_frames = 0
+                near_player_run = 0
+                near_player_held = 0
+                far_gap_run = 0
                 no_bounce_last_frame = None
                 prev_side = side
                 if NET_START_ENABLED:
@@ -6929,6 +6978,10 @@ def main():
                                  out_of_table_timeout=args.out_of_table_timeout,
                                  rally_lost_timeout=args.rally_lost_timeout,
                                  no_bounce_timeout=args.no_bounce_timeout,
+                                 near_player_timeout=args.near_player_timeout,
+                                 near_player_held_ratio=args.near_player_held_ratio,
+                                 end_confirm_window=args.end_confirm_window,
+                                 fault_confirm_window=args.fault_confirm_window,
                                  rally_start_mode=args.rally_start,
                                  debug=args.debug, events=events,
                                  ball_radius=ball_radius,
@@ -6966,6 +7019,10 @@ def main():
                                  out_of_table_timeout=args.out_of_table_timeout,
                                  rally_lost_timeout=args.rally_lost_timeout,
                                  no_bounce_timeout=args.no_bounce_timeout,
+                                 near_player_timeout=args.near_player_timeout,
+                                 near_player_held_ratio=args.near_player_held_ratio,
+                                 end_confirm_window=args.end_confirm_window,
+                                 fault_confirm_window=args.fault_confirm_window,
                                  cam_timeline=cam_timeline,
                                  rally_start_mode=args.rally_start,
                                  debug=args.debug, events=events,
