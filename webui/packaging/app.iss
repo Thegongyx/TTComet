@@ -6,7 +6,7 @@
 ;  或：
 ;      .\packaging\build.ps1 -WithFFmpeg -Installer
 ;
-;  产物：dist\installer\TTComet-0.0.2-setup.exe
+;  产物：dist\installer\TTComet-<version>-setup.exe
 ; ============================================================
 
 #define MyAppName "乒乓彗星"

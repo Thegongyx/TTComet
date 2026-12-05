@@ -6,7 +6,7 @@
 
 | 用法 | 适合谁 | 入口 |
 |---|---|---|
-| **A. 桌面安装包**（推荐） | 只想剪视频 | `TTComet-0.3.4-setup.exe` |
+| **A. 桌面安装包**（推荐） | 只想剪视频 | `TTComet-*-setup.exe` |
 | **B. 命令行脚本** | 调算法 / 训模型 / 批量处理 | `src/` |
 
 > 💗 支持项目：<https://ifdian.net/a/TTComet>
@@ -19,7 +19,7 @@
 
 ### 下载安装
 
-- 从 [最新版本](https://github.com/TheGongyx/TTComet/releases/latest) 下载 `TTComet-*-setup.exe`（约 374 MB）
+- 从 [最新版本](https://github.com/TheGongyx/TTComet/releases/latest) 下载 `TTComet-*-setup.exe`（约 390 MB）
 - 安装到 `%LOCALAPPDATA%\Programs\TTComet`，不需要管理员权限
 - 数据（任务、预设、成品）在 `%LOCALAPPDATA%\TTComet\jobs\`
 
@@ -109,7 +109,7 @@ Turn a full table tennis match recording into a highlight reel with effects. The
 
 | Usage | For | Entry |
 |---|---|---|
-| **A. Desktop installer** (recommended) | Just want to cut videos | `TTComet-0.3.4-setup.exe` |
+| **A. Desktop installer** (recommended) | Just want to cut videos | `TTComet-*-setup.exe` |
 | **B. Command-line scripts** | Tune algorithms / train / batch-process | `src/` |
 
 > 💗 Support the project: <https://ifdian.net/a/TTComet>
@@ -122,7 +122,7 @@ A local WebUI: pick a video → automatic inference + highlight editing → play
 
 ### Install
 
-- Download `TTComet-*-setup.exe` (about 374 MB) from the [latest release](https://github.com/TheGongyx/TTComet/releases/latest)
+- Download `TTComet-*-setup.exe` (about 390 MB) from the [latest release](https://github.com/TheGongyx/TTComet/releases/latest)
 - Installs to `%LOCALAPPDATA%\Programs\TTComet`; no administrator rights needed
 - Jobs, presets and outputs live in `%LOCALAPPDATA%\TTComet\jobs\`
 
