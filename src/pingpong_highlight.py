@@ -3651,7 +3651,9 @@ def _ballistic_fill_gap(seg_f, seg_x, seg_y, i, frame_w, frame_h,
 def interpolate_track(main_track, fps, frame_w, frame_h, debug=False,
                       table_geo=None, g_frame=None, smooth=True):
     if not main_track:
-        return {}
+        # 注意: 调用方是 `filled, bounce_hints = interpolate_track(...)`，
+        # 空轨迹时必须返回二元组，否则短片段/无球片段会 ValueError 崩掉
+        return {}, []
     if g_frame is None:
         g_frame, _ = estimate_gravity_px_per_frame2(
             table_geo, main_track, fps, frame_w, frame_h, debug=False)

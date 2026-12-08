@@ -56,6 +56,9 @@ desktop.ini
 runs_detr/
 *.pth
 
+# RTMDet training output (checkpoint / 日志 / 训练配置，体积大)
+runs_rtmdet/
+
 # 数据集：只保留目录结构与说明，图片/标签内容不入库（体积太大）
 train_data/**
 !train_data/README.md
