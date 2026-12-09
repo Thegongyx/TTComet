@@ -76,3 +76,15 @@ transition_videos/
 # 移动端（Android/鸿蒙）打包目录，暂不入库
 /mobile/
 
+
+# 打包期生成的加密资产与密钥（勿提交）
+webui/app/_assetkey.py
+webui/models/*.enc
+src/*.enc
+src_rtmdet/*.enc
+
+# 移动端模型加密资产与密钥（勿提交）
+mobile/android/app/src/main/assets/*.enc
+mobile/android/app/src/main/cpp/ttc_asset_key.h
+mobile/tools/.asset_key.bin
+mobile/models/

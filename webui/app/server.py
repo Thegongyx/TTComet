@@ -78,23 +78,40 @@ def _resolve_workspace() -> str:
 
 
 # 模型档位：高精度 / 低精度 / 最低精度（导出参数相同：fp16、稠密输出、batch=1、imgsz 960）
+# (id, 名称, 文件名, 说明, 推理后端)
 MODEL_CATALOG = [
-    ("m960", "高精度", "m960n_fp16_nonms.onnx", "识别更准，速度较慢（推荐正式成片）"),
-    ("s960", "低精度", "s960n_fp16_nonms.onnx", "速度快约 2.8 倍，识别略粗（适合快速预览）"),
-    ("n960", "最低精度（高速）", "n960n_fp16_nonms.onnx", "速度最快，识别最粗（适合先快速看效果）"),
+    ("m960", "高精度", "m960n_fp16_nonms.onnx", "识别最准，速度较慢，推荐正式出片", "yolo"),
+    ("s960", "低精度", "s960n_fp16_nonms.onnx", "速度快约 2.8 倍，识别略粗，适合快速预览", "yolo"),
+    ("n960", "超轻量（最快）", "n960n_fp16_nonms.onnx", "速度最快，识别最粗，适合先快速看效果", "yolo"),
+    ("rd960", "RTMDet 960×544", "rd_tiny_fp16.onnx",
+     "RTMDet-Ins 微调权重（球 mAP50 0.864 / 六类 0.813），非 YOLO 头，阈值按 RTMDet 口径", "rtmdet"),
 ]
+
+# 每个模型位的默认阈值（UI 选中该模型时自动填；空=沿用引擎/脚本默认）
+# rd960 的口径来自 src_rtmdet/pingpong_highlight_rtmdet.py（= EVAL_REPORT 最佳阈值 − 0.05）
+MODEL_DEFAULTS: dict[str, dict] = {
+    "rd960": {
+        "conf_ball": 0.10,      # 推理日志留候选（与 inference_video_rtmdet.py 默认一致）
+        "conf_player": 0.35,    # 最佳 0.40 − 0.05
+        "ball_conf": 0.47,      # = pingpong_highlight_rtmdet.BALL_CONF（最佳 0.52 − 0.05）
+        "table_conf": 0.71,     # = TABLE_CONF（最佳 0.76 − 0.05）
+    },
+}
 
 
 def _resolve_models() -> tuple[dict[str, str], list[dict], str]:
     models: dict[str, str] = {}
     meta: list[dict] = []
-    for mid, name, filename, note in MODEL_CATALOG:
+    for mid, name, filename, note, kind in MODEL_CATALOG:
         p = resource("webui", "models", filename)
+        if not os.path.exists(p) and os.path.exists(p + ".enc"):
+            p = p + ".enc"          # 打包版只有密文
         if os.path.exists(p):
             models[mid] = p
             meta.append({
                 "id": mid, "name": name, "note": note,
-                "file": filename,
+                "file": filename, "kind": kind,
+                "defaults": MODEL_DEFAULTS.get(mid, {}),
                 "mb": round(os.path.getsize(p) / 1024 / 1024, 1),
             })
     custom = os.environ.get("PPT_MODEL")
@@ -102,6 +119,7 @@ def _resolve_models() -> tuple[dict[str, str], list[dict], str]:
         models["custom"] = custom
         meta.append({"id": "custom", "name": "自定义", "note": "来自 PPT_MODEL",
                      "file": os.path.basename(custom),
+                     "kind": "yolo", "defaults": {},
                      "mb": round(os.path.getsize(custom) / 1024 / 1024, 1)})
     if not models:
         raise RuntimeError("找不到任何模型文件；用环境变量 PPT_MODEL 指定 .onnx 路径")
@@ -112,8 +130,10 @@ def _resolve_models() -> tuple[dict[str, str], list[dict], str]:
 
 
 MODELS, MODEL_META, DEFAULT_MODEL = _resolve_models()
+MODEL_KINDS = {m["id"]: m.get("kind", "yolo") for m in MODEL_META}
+MODEL_DEFAULT_PARAMS = {m["id"]: (m.get("defaults") or {}) for m in MODEL_META}
 
-APP_VERSION = "0.4.3"
+APP_VERSION = "0.4.4"
 PROJECT_URL = "https://github.com/Thegongyx/TTComet"
 SUPPORT_URL = "https://ifdian.net/a/TTComet"
 
@@ -131,7 +151,8 @@ UPDATE_ALLOWED_HOSTS = (
 
 
 app = FastAPI(title="TTComet")
-manager = JobManager(_resolve_workspace(), MODELS, DEFAULT_MODEL)
+manager = JobManager(_resolve_workspace(), MODELS, DEFAULT_MODEL,
+                     model_kinds=MODEL_KINDS, model_defaults=MODEL_DEFAULT_PARAMS)
 # three.js 与场景脚本走静态目录（已本地化，不依赖 CDN）
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
