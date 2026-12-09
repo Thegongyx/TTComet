@@ -368,8 +368,8 @@ def _process_one_video(args, python_cmd, has_ffmpeg, video_index=None, video_tot
         if args.amf_qp is not None:
             infer_cmd += ["--amf-qp", str(args.amf_qp)]
         # 高光步骤只用 video_cfr.mp4, 用不到 pingpong_detection.mp4 → 默认跳过, 省 resize/叠加/画框/编码
-        if not args.keep_detection_video:
-            infer_cmd += ["--no-detection-video"]
+        if args.keep_detection_video:
+            infer_cmd += ["--detection-video"]
 
         if not run_step(infer_cmd,
                          f"Step 1/{total_steps}: YOLO 推理 (inference_video.py)",
@@ -834,8 +834,8 @@ def main():
             batch_infer_cmd += ["--amf-quality", args.amf_quality]
         if args.amf_qp is not None:
             batch_infer_cmd += ["--amf-qp", str(args.amf_qp)]
-        if not args.keep_detection_video:
-            batch_infer_cmd += ["--no-detection-video"]
+        if args.keep_detection_video:
+            batch_infer_cmd += ["--detection-video"]
 
         # 执行批量推理 (--skip-inference 时跳过, 直接对已有 JSONL 的视频做高光)
         if args.skip_inference:

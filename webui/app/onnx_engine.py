@@ -119,7 +119,12 @@ class OnnxDetector:
         so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         so.log_severity_level = 3
         t0 = time.perf_counter()
-        self.sess = ort.InferenceSession(model_path, so, providers=providers)
+        try:
+            from asset_io import session_arg
+            model_arg = session_arg(model_path)   # 加密资产 → bytes（不落盘）
+        except Exception:
+            model_arg = model_path
+        self.sess = ort.InferenceSession(model_arg, so, providers=providers)
         self.load_ms = (time.perf_counter() - t0) * 1000
         self.providers = self.sess.get_providers()
 

@@ -47,6 +47,10 @@ if (-not $SkipBuild) {
         Write-Host "[build] 不内置 ffmpeg（目标机需自行安装）" -ForegroundColor Yellow
     }
 
+    Write-Host "[build] 加密模型/脚本资产（.enc）" -ForegroundColor Cyan
+    & ".\\.venv\\Scripts\\python.exe" "packaging\\protect_assets.py"
+    if ($LASTEXITCODE -ne 0) { throw "资产加密失败 (exit $LASTEXITCODE)" }
+
     $pyiArgs = @(
         "packaging\app.spec",
         "--noconfirm",

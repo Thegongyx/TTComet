@@ -61,9 +61,10 @@ class LetterboxCalibrationReader(CalibrationDataReader):
       letterbox 到 (imgsz, imgsz), 空边填 114, BGR→RGB, /255, NCHW。
     """
 
-    def __init__(self, image_paths, input_name, imgsz):
+    def __init__(self, image_paths, input_name, imgsz_w, imgsz_h=None):
         self.input_name = input_name
-        self.imgsz = imgsz
+        self.imgsz_w = int(imgsz_w)
+        self.imgsz_h = int(imgsz_h or imgsz_w)
         self.images = list(image_paths)
         self.idx = 0
 
@@ -72,16 +73,20 @@ class LetterboxCalibrationReader(CalibrationDataReader):
         if img is None:
             return None
         h, w = img.shape[:2]
-        size = self.imgsz
-        scale = min(size / h, size / w)
-        nw, nh = int(round(w * scale)), int(round(h * scale))
-        if nw != size or nh != size:
-            canvas = np.full((size, size, 3), 114, dtype=np.uint8)
-            pad_x, pad_y = (size - nw) // 2, (size - nh) // 2
-            canvas[pad_y:pad_y + nh, pad_x:pad_x + nw] = cv2.resize(
-                img, (nw, nh), interpolation=cv2.INTER_LINEAR)
-            img = canvas
-        blob = cv2.dnn.blobFromImage(img, 1.0 / 255.0, (size, size),
+        dst_w, dst_h = self.imgsz_w, self.imgsz_h
+        # 长边归一 + 居中补边（与移动端 native_yuv.cpp / export_rtmdet_mobile.py 一致；
+        # 方形输入时与原来的 min(size/h, size/w) 等价）
+        scale = max(dst_w, dst_h) / float(max(w, h))
+        nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+        canvas = np.full((dst_h, dst_w, 3), 114, dtype=np.uint8)
+        ox, oy = (dst_w - nw) // 2, (dst_h - nh) // 2
+        x0, x1 = max(0, ox), min(dst_w, ox + nw)
+        y0, y1 = max(0, oy), min(dst_h, oy + nh)
+        if x1 > x0 and y1 > y0:
+            canvas[y0:y1, x0:x1] = cv2.resize(
+                img, (nw, nh), interpolation=cv2.INTER_LINEAR)[y0 - oy:y1 - oy, x0 - ox:x1 - ox]
+        img = canvas
+        blob = cv2.dnn.blobFromImage(img, 1.0 / 255.0, (dst_w, dst_h),
                                      swapRB=True, crop=False, ddepth=cv2.CV_32F)
         return blob
 
@@ -343,8 +348,11 @@ def main():
         print(f"❌ 只支持 float32 输入模型, 当前 {dtype}")
         sys.exit(1)
 
-    imgsz = args.imgsz or (dims[3] if len(dims) == 4 and dims[3] else 960)
-    print(f"           推理尺寸 {imgsz}x{imgsz}")
+    # 输入尺寸: 非方形模型（如 RTMDet 960x544）按图里的 H/W 取，--imgsz 仍可强制成方形
+    in_w = int(args.imgsz or (dims[3] if len(dims) == 4 and dims[3] else 960))
+    in_h = int(args.imgsz or (dims[2] if len(dims) == 4 and dims[2] else in_w))
+    imgsz = max(in_w, in_h)          # Quark 分支只要单值
+    print(f"           推理尺寸 {in_w}x{in_h}")
 
     images = _collect_images(args.calib_dir, args.calib_count, args.seed)
     if not images:
@@ -374,7 +382,7 @@ def main():
         except Exception as e:
             print(f"⚠️ quant_pre_process 失败, 直接用原模型: {type(e).__name__}: {e}")
 
-    reader = LetterboxCalibrationReader(images, input_name, imgsz)
+    reader = LetterboxCalibrationReader(images, input_name, in_w, in_h)
     act_type = QuantType.QUInt8 if args.activation_type == "uint8" else QuantType.QInt8
     fmt = QuantFormat.QDQ if args.format == "qdq" else QuantFormat.QOperator
     calib_method = {"minmax": CalibrationMethod.MinMax,

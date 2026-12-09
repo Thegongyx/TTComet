@@ -4,7 +4,9 @@
 run_pipeline_rtmdet.py — 一键流水线: RTMDet-Ins 推理 → 高光特效剪辑
 ==========================================================================
 把 src_rtmdet/inference_video_rtmdet.py（RTMDet-Ins tiny / s 推理）与
-src/pingpong_highlight.py（高光特效，YOLO / RF-DETR / RTMDet 全部共用同一份）
+src_rtmdet/pingpong_highlight_rtmdet.py（高光特效，RTMDet 专用分支：阈值按
+runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300/EVAL_REPORT.md 的
+"最佳阈值 − 0.05" 设定；算法逻辑与 src/pingpong_highlight.py 一致）
 串成一条命令，行为与 src/run_pipeline.py 对齐：
 
     Step 1  RTMDet-Ins 推理  → <work_dir>/raw_detections.jsonl (+ video_cfr.mp4)
@@ -56,7 +58,9 @@ _SUBPROC_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if _IS_WIND
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _SRC_DIR = _PROJECT_ROOT / "src"
 INFERENCE_SCRIPT = Path(__file__).resolve().parent / "inference_video_rtmdet.py"
-HIGHLIGHT_SCRIPT = _SRC_DIR / "pingpong_highlight.py"
+# RTMDet 专用高光分支：继承 src/pingpong_highlight.py，只把检测置信度口径换成
+# EVAL_REPORT 的"最佳阈值 − 0.05"（见该文件头部说明）
+HIGHLIGHT_SCRIPT = Path(__file__).resolve().parent / "pingpong_highlight_rtmdet.py"
 WATERMARK_SCRIPT = _SRC_DIR / "remove_watermark.py"
 NARRATION_SCRIPT = _SRC_DIR / "remove_narration.py"
 
@@ -73,6 +77,23 @@ def _default_model():
             return str(p)
     return str(_PROJECT_ROOT / "runs_rtmdet" / "rtmdet_ins_s_p2box_p3mask_e300"
                / "weights" / "best_class_0_map50.pth")
+
+
+def _resolve_backend(args):
+    """按 `--model` 后缀决定推理后端：.onnx → onnx，.pth/.pt/.ckpt → torch。
+
+    显式 `--backend torch|onnx` 优先（与后缀冲突时以显式为准并告警）。
+    """
+    explicit = str(getattr(args, "backend", "auto") or "auto").lower()
+    suffix = Path(str(getattr(args, "model", "") or "")).suffix.lower()
+    auto = "onnx" if suffix == ".onnx" else "torch"
+    backend = auto if explicit == "auto" else explicit
+    if explicit != "auto" and explicit != auto:
+        print(f"⚠️ --backend {explicit} 与 --model 后缀（{suffix or '无'}）不一致，按 --backend 执行")
+    if backend == "onnx" and suffix != ".onnx":
+        print("ℹ️ onnx 后端：--model 不是 .onnx，推理脚本会用默认导出模型"
+              "（mobile/android/app/src/main/assets/rtmdet_tiny_960x544_fp16.onnx）")
+    return backend
 
 
 def get_python_cmd(conda_env=None):
@@ -168,6 +189,16 @@ def _build_infer_cmd(args, python_cmd, video_path, work_dir):
         cmd += ["--size", args.size]
     if args.batch_size is not None:
         cmd += ["--batch-size", str(args.batch_size)]
+    if getattr(args, "backend", None):
+        cmd += ["--backend", args.backend]
+    if getattr(args, "onnx_model", None):
+        cmd += ["--onnx-model", args.onnx_model]
+    if getattr(args, "ort_provider", None):
+        cmd += ["--ort-provider", args.ort_provider]
+    if getattr(args, "post_workers", None) is not None:
+        cmd += ["--post-workers", str(args.post_workers)]
+    if getattr(args, "prefetch_batches", None) is not None:
+        cmd += ["--prefetch-batches", str(args.prefetch_batches)]
     if args.imgsz is not None:
         cmd += ["--imgsz", str(args.imgsz)]
     if getattr(args, "pad_mode", None):
@@ -219,8 +250,8 @@ def _build_infer_cmd(args, python_cmd, video_path, work_dir):
     if args.max_frames:
         cmd += ["--max-frames", str(args.max_frames)]
     # 高光步骤只用 video_cfr.mp4，用不到 pingpong_detection.mp4 → 默认跳过（省编码开销）
-    if not args.keep_detection_video:
-        cmd += ["--no-detection-video"]
+    if args.keep_detection_video:
+        cmd += ["--detection-video"]
     return cmd
 
 
@@ -236,6 +267,16 @@ def _build_batch_infer_cmd(args, python_cmd, list_file):
         cmd += ["--size", args.size]
     if args.batch_size is not None:
         cmd += ["--batch-size", str(args.batch_size)]
+    if getattr(args, "backend", None):
+        cmd += ["--backend", args.backend]
+    if getattr(args, "onnx_model", None):
+        cmd += ["--onnx-model", args.onnx_model]
+    if getattr(args, "ort_provider", None):
+        cmd += ["--ort-provider", args.ort_provider]
+    if getattr(args, "post_workers", None) is not None:
+        cmd += ["--post-workers", str(args.post_workers)]
+    if getattr(args, "prefetch_batches", None) is not None:
+        cmd += ["--prefetch-batches", str(args.prefetch_batches)]
     if args.imgsz is not None:
         cmd += ["--imgsz", str(args.imgsz)]
     if getattr(args, "pad_mode", None):
@@ -286,8 +327,8 @@ def _build_batch_infer_cmd(args, python_cmd, list_file):
         cmd += ["--empty-cache-every", str(args.empty_cache_every)]
     if args.max_frames:
         cmd += ["--max-frames", str(args.max_frames)]
-    if not args.keep_detection_video:
-        cmd += ["--no-detection-video"]
+    if args.keep_detection_video:
+        cmd += ["--detection-video"]
     return cmd
 
 
@@ -391,6 +432,8 @@ def _process_one_video(args, python_cmd, has_ffmpeg, video_index=None, video_tot
     print(f"  输出高光:    {output_abs}")
     print(f"  工作目录:    {work_dir}")
     print(f"  模型:        {args.model}")
+    print(f"  推理后端:    {args.backend}"
+          + ("（按 --model 后缀自动选择）" if str(getattr(args, 'backend_explicit', 'auto')) == 'auto' else ""))
     print(f"  Python:      {'conda ' + args.conda_env if args.conda_env else sys.executable}")
     print(f"  ffmpeg:      {'✅ 可用' if has_ffmpeg else '⚠️ 未检测到 (部分功能受限)'}")
     print(f"  推理:        {'⏭️ 跳过' if args.skip_inference else '✅ 执行'}")
@@ -449,7 +492,7 @@ def _process_one_video(args, python_cmd, has_ffmpeg, video_index=None, video_tot
         step_no += 1
 
     # ================================================================
-    #  Step: 高光特效剪辑（与 YOLO / RF-DETR 共用 src/pingpong_highlight.py）
+    #  Step: 高光特效剪辑（RTMDet 专用分支 src_rtmdet/pingpong_highlight_rtmdet.py）
     # ================================================================
     hl_cmd = python_cmd + [str(HIGHLIGHT_SCRIPT),
                            "--video", highlight_video,
@@ -523,7 +566,7 @@ def _process_one_video(args, python_cmd, has_ffmpeg, video_index=None, video_tot
         print(f"  ℹ️  透传给高光脚本: {' '.join(extra_hl_args)}")
         hl_cmd += extra_hl_args
 
-    if not run_step(hl_cmd, f"Step {step_no}/{total_steps}: 高光特效剪辑 (pingpong_highlight.py)"):
+    if not run_step(hl_cmd, f"Step {step_no}/{total_steps}: 高光特效剪辑 (pingpong_highlight_rtmdet.py)"):
         print(f"\n❌{batch_tag} 流水线终止, 中间文件保留在: {work_dir}")
         return False
     step_no += 1
@@ -587,8 +630,8 @@ def main():
 
     # ---- 模型 ----
     parser.add_argument("--model", "-m", default=_default_model(),
-                        help="RTMDet-Ins 微调 checkpoint(.pth); 默认=runs_rtmdet 下 s 版 "
-                             "best_class_0_map50.pth (不存在则用 tiny 版)")
+                        help="模型文件: .pth/.pt → torch 后端; .onnx → ONNX Runtime 后端"
+                             "（按后缀自动选）。默认=runs_rtmdet 下 s 版 best_class_0_map50.pth")
     parser.add_argument("--model-config", default=None,
                         help="训练配置 py (默认在 checkpoint 同目录/上一级自动找 *_pingpong_cfg.py)")
     parser.add_argument("--size", default=None, choices=["tiny", "s"],
@@ -596,6 +639,10 @@ def main():
 
     # ---- 推理参数 ----
     parser.add_argument("--batch-size", type=int, default=None, help="推理批大小 (默认 8)")
+    parser.add_argument("--post-workers", type=int, default=None,
+                        help="推理后处理线程数 (推理脚本默认 2; 0=串行)")
+    parser.add_argument("--prefetch-batches", type=int, default=None,
+                        help="推理读帧预取批数 (推理脚本默认 4)")
     parser.add_argument("--imgsz", type=int, default=None,
                         help="推理长边分辨率 (默认沿用训练配置, 通常 960)")
     parser.add_argument("--pad-mode", default="content", choices=["square", "content"],
@@ -609,6 +656,14 @@ def main():
     parser.add_argument("--conf", type=float, default=None,
                         help="全局基础置信度阈值 (默认 0.30)")
     parser.add_argument("--iou", type=float, default=None, help="NMS IoU 阈值 (默认沿用训练配置 0.6)")
+    parser.add_argument("--backend", choices=["auto", "torch", "onnx"], default="auto",
+                        help="推理后端（默认 auto=按 --model 后缀自动选: "
+                             ".pth/.pt → torch, .onnx → ONNX Runtime）")
+    parser.add_argument("--onnx-model", default=None,
+                        help="ONNX 模型路径（默认自动找 mobile/android/app/src/main/assets/"
+                             "rtmdet_tiny_960x544_fp16.onnx）")
+    parser.add_argument("--ort-provider", default="auto", choices=["auto", "dml", "cuda", "cpu"],
+                        help="[onnx] ONNX Runtime 执行后端，auto=DML→CUDA→CPU")
     parser.add_argument("--max-det", type=int, default=None, help="每帧最大检测数 (默认沿用训练配置 100)")
     parser.add_argument("--conf-ball", type=float, default=None,
                         help="乒乓球置信度阈值 (推理脚本默认 0.10)")
@@ -646,9 +701,9 @@ def main():
     parser.add_argument("--rally-start", choices=["bounce", "auto"], default=None)
     parser.add_argument("--min-static-ball-count", type=int, default=None)
     parser.add_argument("--ball-conf", type=float, default=None,
-                        help="高光脚本的球置信度下限 (默认 0.37)")
+                        help="高光脚本的球置信度下限 (默认 0.47 = RTMDet 最佳阈值 0.52 - 0.05)")
     parser.add_argument("--table-conf", type=float, default=None,
-                        help="高光脚本的球桌置信度下限 (默认 0.60)")
+                        help="高光脚本的球桌置信度下限 (默认 0.71 = RTMDet 最佳阈值 0.76 - 0.05)")
     parser.add_argument("--pre-buffer", type=float, default=None)
     parser.add_argument("--post-buffer", type=float, default=None)
     parser.add_argument("--merge-gap", type=float, default=None)
@@ -700,10 +755,13 @@ def main():
     args, unknown = parser.parse_known_args()
     # 未识别的参数留给 pingpong_highlight.py（流水线只关心自己的参数）
     args.extra_hl_args = unknown
+    # 后端：默认按 --model 后缀自动选（.onnx → onnx，.pth/.pt → torch）
+    args.backend_explicit = str(getattr(args, "backend", "auto") or "auto").lower()
+    args.backend = _resolve_backend(args)
 
     # === 检查必要脚本 ===
     required_scripts = [(INFERENCE_SCRIPT, "inference_video_rtmdet.py"),
-                        (HIGHLIGHT_SCRIPT, "pingpong_highlight.py")]
+                        (HIGHLIGHT_SCRIPT, "pingpong_highlight_rtmdet.py")]
     if args.remove_watermark:
         required_scripts.append((WATERMARK_SCRIPT, "remove_watermark.py"))
     if args.remove_narration:

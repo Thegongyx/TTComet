@@ -19,7 +19,7 @@ RTMDet-Ins 乒乓球逐帧推理脚本（tiny / s）
               "polygon": [[x, y], ...] | null}
           ]
         }
-    <output>/pingpong_detection.mp4  可视化检测视频（--no-detection-video 可跳过）
+    <output>/pingpong_detection.mp4  可视化检测视频（**默认不生成**，加 --detection-video 才输出）
 
 模型结构来源（按优先级）:
   1. --config 指定的训练配置 py（train_rtmdet_ins.py 训练时会自动 dump 到
@@ -29,14 +29,20 @@ RTMDet-Ins 乒乓球逐帧推理脚本（tiny / s）
      重建，并打印醒目提示（结构与训练时不一致会表现为精度下降，务必核对）
 
 关键实现细节（与训练/验证口径严格对齐，改之前先看这里）:
+  * 流水线（2026-12）: 读帧线程（解码 + letterbox）→ 主线程 GPU 前向 →
+    后处理线程池（mask→polygon / 画检测框 / JSON）→ 主线程按序落盘。
+    实测（tiny 960×544 FP16，8060S）：无检测视频 32→58 fps，带检测视频 25→55 fps；
+    `--post-workers 0` 可退回串行。GPU 显存同时从 ~1.5 GB 降到 ~0.15 GB
+    （掩码只保留 球桌/球网 的行，见 custom_hooks 的 masks_only_for_mask_classes）。
   * 预处理 = 验证流水线: Resize(scale=(S,S), keep_ratio=True) + Pad(114)，
     S 默认取训练配置里的 imgsz（这两个 checkpoint 都是 960）。
     训练/验证是 **960×960 的正方形画布**：1080p 视频 → 内容 960×540 + 底部 420 行灰边。
     本脚本默认 `--pad-mode content`：只补到内容的下一档 32 倍数（960×544），
-    内容像素与 square 完全一致、仅少了灰边，算力省 ~43%（实测约 1.2x），
-    val 上代价是球 AP50 0.858→0.828、其它类几乎不变
-    （详见 runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_e300/EVAL_REPORT.md §12/§15）。
-    要「与训练完全一致」的最保守口径用 `--pad-mode square`；
+    内容像素与 square 完全一致、仅少了灰边，算力省 ~43%（实测约 1.2x）。
+    960×544 那个 checkpoint 就是按 960×544 训的，val 复算 **球 AP50 0.8623 /
+    六类 mAP50 0.8126**，比喂 960×960 的 0.8603 / 0.8079 还略高（所以别给它加
+    `--pad-mode square`）；只有方形（960×960）训的老 checkpoint 才需要 square
+    口径。数据见 `runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300/EVAL_REPORT.md` §7。
   * 归一化沿用模型自带的 DetDataPreprocessor（mean/std / bgr_to_rgb=False），
     所以送进去的必须是 **BGR** 的 CHW uint8 张量；
   * 后处理走 WeightedRTMDetInsSepBNHead._bbox_mask_post_process(rescale=True)，
@@ -44,6 +50,27 @@ RTMDet-Ins 乒乓球逐帧推理脚本（tiny / s）
     上解码，其余类别 mask 全 0（不要拿去提 polygon）；
   * 类别阈值在 head 的 score_thr（默认 0.05）之上再做逐类别过滤，
     与 inference_video.py 的 --conf / --conf-ball / ... 语义一致。
+    ⚠️ 逐类下限**不得高于** EVAL_REPORT 的「最佳 F1 阈值 − 0.05」
+    （球 0.47 / 其他球 0.17 / 球员 0.35 / 球拍 0.41 / 球桌 0.71 / 球网 0.55，
+    见 runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300/EVAL_REPORT.md §6）；
+    调大之前先看那份报告，否则高光链路会因召回不足而丢回合。
+  * 两种后端（2026-12），**默认按 `--model` 后缀自动选**（`.onnx` → onnx，
+    `.pth/.pt` → torch，等价于自动补 `--backend` + `--onnx-model`；显式 `--backend` 优先）:
+      --backend torch（默认）: mmdet 完整 head，训练/验证口径，最准但慢
+                               （瓶颈是 head 的 nonzero/布尔索引/NMS 造成的 GPU 同步，
+                                卷积只要 3.5 ms/帧，head 要 6~10 ms）
+      --backend onnx        : 用 mobile/tools/export_rtmdet_mobile.py 导出的那份模型
+                               （RGB 0..1 输入、每类 TopK-50、输出 [1,300,178] +
+                                [1,8,68,120]），NMS/阈值在 Python 里补做。
+                               DML 纯推理 4.2 ms/帧，端到端实测 125~130 fps。
+    实测（tiny 960×544，同 1199 帧片段）: torch 18 fps（FP32）/39 fps（--half），
+    onnx 128 fps。精度对拍（--score-thr 0.2 同参）: 逐类检出数差 <1%、
+    ball_pos 中位 0.14 px、球桌/球网 polygon IoU 0.982/0.983。
+    ⚠️ ONNX 的 letterbox **必须**与 torch 完全一致（左上角摆放 + 32 倍数画布）:
+    锚点是网格量化的，画布整体平移 2px 就会让小球/球拍落到别的锚点上
+    （实测居中补边时球拍 conf 0.41→0.17、球桌框差 4px）。
+    ⚠️ 对拍时给同一个 `--score-thr`。把它放到 head 默认的 0.05 时，torch 会被
+    低分噪声灌满并撞上 max_per_img=100 截断，两边噪声集合本来就不可比。
 
 用法示例（conda 环境 rtmdet）:
   # 单个视频（自动找 run 目录里的 cfg）
@@ -60,6 +87,16 @@ RTMDet-Ins 乒乓球逐帧推理脚本（tiny / s）
   # 批处理: 文本文件每行一个视频绝对路径
   conda run -n rtmdet python src_rtmdet/inference_video_rtmdet.py `
       --model <ckpt.pth> --video-list-file tmp/video_list.txt --output inference_output
+
+  # ONNX 后端（DirectML，最快；模型默认找 mobile/android/app/src/main/assets/
+  #   rtmdet_tiny_960x544_fp16.onnx，可用 --onnx-model 指定）
+  conda run -n rtmdet python src_rtmdet/inference_video_rtmdet.py `
+      --backend onnx --video Videos/match.mp4 --output inference_output/rtmdet_onnx
+
+  # 更省事：直接把 .onnx 交给 --model，后端自动切 onnx
+  conda run -n rtmdet python src_rtmdet/inference_video_rtmdet.py `
+      --model mobile/android/app/src/main/assets/rtmdet_tiny_960x544_fp16.onnx `
+      --video Videos/match.mp4
 """
 
 # ---------------------------------------------------------------------------
@@ -93,11 +130,15 @@ os.environ.setdefault("PYTORCH_HIP_ALLOC_CONF",  "expandable_segments:True")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import argparse          # noqa: E402
+import collections       # noqa: E402
 import copy              # noqa: E402
 import json              # noqa: E402
+import queue             # noqa: E402
 import shutil            # noqa: E402
 import statistics        # noqa: E402
 import subprocess        # noqa: E402
+import threading         # noqa: E402
+from concurrent.futures import ThreadPoolExecutor   # noqa: E402
 from contextlib import nullcontext  # noqa: E402
 from datetime import datetime       # noqa: E402
 from pathlib import Path            # noqa: E402
@@ -108,19 +149,44 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 # 在 import mmdet / mmengine 前应用 mmcv-lite 兼容补丁（batched_nms → torchvision.ops）
-from mmcv_compat import apply_mmcv_compat  # noqa: E402
+# torch/mmdet 只在 --backend torch 时才需要；ONNX 后端可在无 torch 的环境里跑
+# （例如 webui/.venv，它带 onnxruntime-directml）。
+torch = None
+DetDataSample = None
+_TORCH_STACK_ERR = None
 
-apply_mmcv_compat(verbose=False)
+try:  # pragma: no cover - 取决于运行环境
+    from mmcv_compat import apply_mmcv_compat  # noqa: E402
+
+    apply_mmcv_compat(verbose=False)
+
+    import torch as _torch                              # noqa: E402
+    from mmengine.config import Config                 # noqa: E402
+    from mmengine.registry import init_default_scope    # noqa: E402
+    from mmdet.registry import MODELS                   # noqa: E402
+    from mmdet.structures import DetDataSample as _DDS  # noqa: E402
+
+    import custom_hooks  # noqa: E402,F401  # 注册自定义 head / assigner
+
+    torch = _torch
+    DetDataSample = _DDS
+except Exception as _e:  # noqa: BLE001
+    _TORCH_STACK_ERR = _e
+
+
+def _require_torch():
+    """torch 后端入口处调用：缺 torch 时给出可操作的报错。"""
+    if torch is None:
+        raise RuntimeError(
+            "当前环境没有 torch/mmdet，无法使用 --backend torch。"
+            f"（导入失败: {type(_TORCH_STACK_ERR).__name__}: {_TORCH_STACK_ERR}）"
+            " 请用 conda 环境 rtmdet 运行，或改用 --backend onnx。"
+        )
+    return torch
+
 
 import cv2                    # noqa: E402
 import numpy as np            # noqa: E402
-import torch                  # noqa: E402
-from mmengine.config import Config                 # noqa: E402
-from mmengine.registry import init_default_scope    # noqa: E402
-from mmdet.registry import MODELS                   # noqa: E402
-from mmdet.structures import DetDataSample          # noqa: E402
-
-import custom_hooks  # noqa: E402,F401  # 注册 WeightedRTMDetInsSepBNHead / SmallObjDynamicSoftLabelAssigner
 
 try:
     cv2.setNumThreads(2)
@@ -147,17 +213,24 @@ def find_video_files(directory):
 
 
 # ==================== 类别配置（与 inference_video.py 保持一致） ====================
+# 这里的 "conf" 是**置信度下限**，规则（2026-12）: 不得高于 EVAL_REPORT 的
+#   「该类别最佳 F1 阈值 − 0.05」
+#   来源 runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300/EVAL_REPORT.md §3/§6
+#     球 0.52→0.47 | 其他球 0.22→0.17 | 球员 0.40→0.35
+#     球拍 0.46→0.41 | 球桌 0.76→0.71 | 球网 0.60→0.55
+# 球/球拍/球桌/球网 现在都严格低于下限（0.10/0.30/0.30/0.30，有意为之：推理日志要
+# 留候选给高光的轨迹关联）；只有 其他球(原 0.40) / 球员(原 0.40) 超过下限，已下调。
 CLASS_CONFIG_TEMPLATE = {
     "pingpangball": {
         "color": (0, 255, 0), "conf": 0.25,
         "aliases": ["pingpangball", "pingpongball", "ppball", "乒乓球"]
     },
     "otherball": {
-        "color": (0, 140, 255), "conf": 0.40,
+        "color": (0, 140, 255), "conf": 0.17,
         "aliases": ["otherball", "其他比赛球"]
     },
     "player": {
-        "color": (0, 140, 255), "conf": 0.40,
+        "color": (0, 140, 255), "conf": 0.35,
         "aliases": ["player", "players", "球员"]
     },
     "racket": {
@@ -229,7 +302,8 @@ def parse_args():
     p.add_argument("--video-list-file", type=str, default=None,
                    help="批处理: UTF-8 文本, 每行一个视频绝对路径")
     p.add_argument("--model", "-m", type=str, default=_default_model(),
-                   help="RTMDet-Ins 微调 checkpoint(.pth); "
+                   help="模型文件: .pth/.pt → mmdet(torch) 后端; .onnx → ONNX Runtime 后端"
+                        "（按后缀自动选，等价于同时给 --backend/--onnx-model）。"
                         "默认=runs_rtmdet 下 s 版 best_class_0_map50.pth")
     p.add_argument("--config", type=str, default=None,
                    help="训练配置 py（默认自动在 checkpoint 同目录/上一级找 *_pingpong_cfg.py）")
@@ -261,6 +335,24 @@ def parse_args():
                         "square=补成 imgsz×imgsz，与训练/验证口径 100%% 一致（最保险）")
     p.add_argument("--half", action="store_true",
                    help="FP16 autocast 推理（失败会自动回退 FP32）")
+    p.add_argument("--backend", choices=["auto", "torch", "onnx"], default="auto",
+                   help="推理后端（默认 auto=按 --model 后缀自动选）: "
+                        "torch=mmdet 完整 head（训练/验证口径）; "
+                        "onnx=导出模型 + ONNX Runtime（和手机同一条路，DML 上快 2~3 倍）")
+    p.add_argument("--onnx-model", default=None,
+                   help="ONNX 模型路径（默认自动找 mobile/android/app/src/main/assets/"
+                        "rtmdet_tiny_960x544_fp16.onnx）")
+    p.add_argument("--ort-provider", default="auto", choices=["auto", "dml", "cuda", "cpu"],
+                   help="[onnx] ONNX Runtime 执行后端，auto=DML→CUDA→CPU")
+    p.add_argument("--post-workers", type=int, default=2,
+                   help="[流水线] 后处理线程数（mask→polygon / 画图 / JSON），默认 2；"
+                        "实测 2 比 8 更快（GIL：线程多了只抢锁）；0=关闭流水线（串行）")
+    p.add_argument("--prefetch-batches", type=int, default=4,
+                   help="[流水线] 读帧线程预取的批数（队列深度），默认 4")
+    p.add_argument("--overlap", action=argparse.BooleanOptionalAction, default=False,
+                   help="[流水线] GPU 前向放独立线程，与主线程的后处理/写盘重叠"
+                        "（对齐 inference_video.py 的 --overlap）。实测本模型基本无收益"
+                        "（瓶颈在模型前向本身），默认关闭")
     p.add_argument("--warmup", action=argparse.BooleanOptionalAction, default=True,
                    help="加载后先跑一帧预热（触发 MIOpen 编译，默认开启）")
     p.add_argument("--empty-cache-every", type=int, default=0,
@@ -289,8 +381,11 @@ def parse_args():
     p.add_argument("--poly-approx", type=float, default=0.002,
                    help="mask→polygon 的 approxPolyDP epsilon 比例（越小点越多）")
     p.add_argument("--out-width", type=int, default=640, help="可视化视频宽度")
+    p.add_argument("--detection-video", action="store_true",
+                   help="生成 pingpong_detection.mp4 可视化视频（默认不生成，只出 jsonl；"
+                        "画框+编码约占 10~15% 耗时、磁盘 200~300 MB/10min）")
     p.add_argument("--no-detection-video", action="store_true",
-                   help="不生成 pingpong_detection.mp4（raw_detections.jsonl 仍完整输出）")
+                   help="[兼容旧命令] 不生成可视化视频（现在也是默认行为）")
     p.add_argument("--writer-backend", type=str, default="ffmpeg",
                    choices=["ffmpeg", "opencv"])
     p.add_argument("--encoder", type=str, default="auto",
@@ -957,6 +1052,13 @@ def load_rtmdet_model(args, device):
     except Exception:
         pass
 
+    # 推理快速路径：掩码只保留"球桌/球网"这些 mask 类别的行（+ masks_indices 索引表）。
+    # 否则每个检测框（80~90 个）都会分到一张 (H,W) 的空掩码，1080p 下每帧多出约 160 MB。
+    try:
+        model.bbox_head.masks_only_for_mask_classes = True
+    except Exception:
+        pass
+
     want_half = bool(args.half)
     if want_half and not str(device).startswith("cuda"):
         print("⚠️ CPU 上不支持 FP16 autocast, 已回退 FP32")
@@ -1008,6 +1110,7 @@ def build_context(model, class_names, imgsz, want_half, device, args):
     return {
         "model": model, "device": device, "imgsz": imgsz, "want_half": want_half,
         "pad_mode": getattr(args, "pad_mode", "content") or "content",
+        "poly_approx": float(getattr(args, "poly_approx", 0.002) or 0.002),
         "CLASS_CONFIG": CLASS_CONFIG, "CLASS_NAMES": CLASS_NAMES, "COLORS": COLORS,
         "CONF_THRESHOLDS": CONF_THRESHOLDS,
         "BALL_CLASS_ID": BALL_CLASS_ID, "TABLE_CLASS_ID": TABLE_CLASS_ID,
@@ -1067,9 +1170,16 @@ def _make_data_sample(frame_bgr, scale_factor, pad_shape):
     return ds
 
 
-def _run_batch(ctx, frames_bgr):
-    """一批 BGR 帧 → list[DetDataSample]（pred_instances 已还原到原图坐标）。"""
-    model = ctx["model"]
+def _prep_batch(ctx, frames_bgr):
+    """BGR 帧列表 → 后端专属的预处理产物（在读帧线程里跑，纯 CPU）。
+
+    - torch 后端: (inputs: list[CHW Tensor], samples: list[DetDataSample])
+    - onnx  后端: list[(canvas_chw_f32, scale, offset, (frame_w, frame_h))]
+    """
+    if ctx.get("backend") == "onnx":
+        return _onnx_prep(ctx, frames_bgr)
+
+    _require_torch()
     imgsz = ctx["imgsz"]
     pad_mode = ctx.get("pad_mode", "content")
     letterboxed = []
@@ -1093,12 +1203,549 @@ def _run_batch(ctx, frames_bgr):
         letterboxed = padded
     inputs = [torch.from_numpy(np.ascontiguousarray(x)).permute(2, 0, 1)
               for x in letterboxed]
+    return inputs, samples
+
+
+def _forward(ctx, inputs, samples):
+    """torch 后端：已预处理好的 batch → model.test_step 结果（GPU）。"""
+    _require_torch()
+    model = ctx["model"]
     data = dict(inputs=inputs, data_samples=samples)
     amp_ctx = (torch.autocast("cuda", dtype=torch.float16)
                if ctx.get("want_half") else nullcontext())
     with torch.inference_mode(), amp_ctx:
-        results = model.test_step(data)
-    return results
+        return model.test_step(data)
+
+
+def _forward_packs(ctx, payload):
+    """后端统一的"前向"入口：payload → list[pack]（一帧一个 pack，见 _extract_inst_cpu）。"""
+    if ctx.get("backend") == "onnx":
+        return _onnx_forward(ctx, payload)
+    inputs, samples = payload
+    results = _forward(ctx, inputs, samples)
+    return [_extract_inst_cpu(getattr(r, "pred_instances", None)) for r in results]
+
+
+def _run_batch(ctx, frames_bgr):
+    """一批 BGR 帧 → list[pack]。"""
+    return _forward_packs(ctx, _prep_batch(ctx, frames_bgr))
+
+
+# ==================== ONNX 后端（与手机同一份导出模型）====================
+# 输入口径: RGB 0..1 + letterbox（几何与 torch 后端完全一致: 左上角摆放、32 倍数画布）。
+# 这点**非常关键**: 锚点按网格量化，画布整体平移 2px 就会让小球/球拍落到别的锚点上
+# （实测居中补边 vs 左上角: 球拍 conf 0.41→0.17、球 0.17→0.19、球桌框差 4px）。
+def _onnx_prep(ctx, frames_bgr):
+    """BGR 帧 → list[(NCHW RGB 0..1, scale, offset, (frame_w, frame_h))]。"""
+    H, W = ctx["onnx_h"], ctx["onnx_w"]
+    pad_mode = ctx.get("pad_mode", "content")
+    items = []
+    for frame in frames_bgr:
+        lb, sf, _canvas = _letterbox(frame, H, W, mode=pad_mode)
+        if lb.shape[0] != H or lb.shape[1] != W:
+            fixed = np.full((H, W, 3), 114, dtype=np.uint8)
+            h2, w2 = min(H, lb.shape[0]), min(W, lb.shape[1])
+            fixed[:h2, :w2] = lb[:h2, :w2]
+            lb = fixed
+        rgb = cv2.cvtColor(lb, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+        items.append((np.ascontiguousarray(rgb.transpose(2, 0, 1))[None, ...],
+                      sf, (0, 0), (frame.shape[1], frame.shape[0])))
+    return items
+
+
+def _decode_rtmdet_mask_logits(proto, params, canvas_w, rect=None):
+    """proto (8,ph,pw) + row[6:178] → logits（画布坐标系，可只算子区域）。
+
+    与 mobile/core/src/table_mask.cpp::decodeRtmDetLargestComponent 同一套数学
+    （3 层 1x1 动态卷积: 10→8 relu → 8→8 relu → 8→1）。params = [prior_x, prior_y,
+    prior_stride, kernel[169]]。rect=(px1, py1, px2, py2) 只算这块 proto 子区域。
+    """
+    ph, pw = proto.shape[-2], proto.shape[-1]
+    stride = max(1.0, float(params[2]))
+    inv_norm = 1.0 / (stride * 8.0)
+    mask_stride = float(canvas_w) / float(pw)
+    px1, py1, px2, py2 = rect if rect else (0, 0, pw, ph)
+
+    k = np.asarray(params[3:], dtype=np.float32)
+    w0 = k[0:80].reshape(8, 10)
+    b0 = k[152:160]
+    w1 = k[80:144].reshape(8, 8)
+    b1 = k[160:168]
+    w2 = k[144:152].reshape(1, 8)
+    b2 = float(k[168])
+
+    xs = np.arange(px1, px2, dtype=np.float32) * mask_stride
+    ys = np.arange(py1, py2, dtype=np.float32) * mask_stride
+    feats = proto[:, py1:py2, px1:px2] if proto.ndim == 3 else proto
+    hh, ww = py2 - py1, px2 - px1
+    in10 = np.empty((hh, ww, 10), dtype=np.float32)
+    in10[..., 0] = (np.float32(params[0]) - xs) * inv_norm
+    in10[..., 1] = ((np.float32(params[1]) - ys) * inv_norm)[:, None]
+    if feats.shape[0] == 8:            # (8, h, w)
+        in10[..., 2:10] = np.transpose(feats, (1, 2, 0))
+    else:                              # (h, w, 8)
+        in10[..., 2:10] = feats
+
+    h0 = np.maximum(in10 @ w0.T + b0, 0.0)
+    h1 = np.maximum(h0 @ w1.T + b1, 0.0)
+    return (h1 @ w2.T).squeeze(-1) + b2
+
+
+def _mask_polygon(proto, params, box_canvas, canvas_w, canvas_h, scale, eps_ratio,
+                  pad_cells=1):
+    """单实例掩码 → 原图坐标 polygon。
+
+    裁剪范围按 mask proto 网格对齐（一格的 8 倍步长），这样把子区域双线性放大到
+    "原图像素"后，轮廓坐标就是原图 1px 精度（不做整图放大，省 20 倍算力）。
+    """
+    ph, pw = proto.shape[-2], proto.shape[-1]
+    cell_x = (float(canvas_w) / float(pw)) / float(scale[0])   # 每格 = 多少原图像素
+    cell_y = (float(canvas_h) / float(ph)) / float(scale[1])
+    sx, sy = scale
+    bx1, by1, bx2, by2 = (box_canvas[0] / sx, box_canvas[1] / sy,
+                          box_canvas[2] / sx, box_canvas[3] / sy)
+    ix1 = max(0, int(np.floor(bx1 / cell_x)) - pad_cells)
+    iy1 = max(0, int(np.floor(by1 / cell_y)) - pad_cells)
+    ix2 = min(pw, int(np.ceil(bx2 / cell_x)) + pad_cells + 1)
+    iy2 = min(ph, int(np.ceil(by2 / cell_y)) + pad_cells + 1)
+    if ix2 <= ix1 or iy2 <= iy1:
+        return None
+    z = _decode_rtmdet_mask_logits(proto, params, canvas_w, (ix1, iy1, ix2, iy2))
+    dw = max(1, int(round((ix2 - ix1) * cell_x)))
+    dh = max(1, int(round((iy2 - iy1) * cell_y)))
+    m = cv2.resize(z, (dw, dh), interpolation=cv2.INTER_LINEAR) > 0.0
+    poly = mask_to_polygon(m, approx_eps_ratio=eps_ratio)
+    if not poly:
+        return None
+    ox, oy = ix1 * cell_x, iy1 * cell_y
+    return [[round(px + ox, 1), round(py + oy, 1)] for px, py in poly]
+
+
+def _nms_numpy(boxes, scores, labels, iou_thr):
+    """逐类别贪心 NMS，返回下标数组（保持得分降序）。"""
+    keep = []
+    for cls in np.unique(labels):
+        idx = np.where(labels == cls)[0]
+        order = idx[np.argsort(-scores[idx])]
+        b = boxes[order]
+        x1, y1, x2, y2 = b[:, 0], b[:, 1], b[:, 2], b[:, 3]
+        areas = np.maximum(x2 - x1, 0) * np.maximum(y2 - y1, 0)
+        alive = np.ones(len(order), dtype=bool)
+        for i in range(len(order)):
+            if not alive[i]:
+                continue
+            keep.append(int(order[i]))
+            if i + 1 >= len(order):
+                break
+            xx1 = np.maximum(x1[i], x1[i + 1:])
+            yy1 = np.maximum(y1[i], y1[i + 1:])
+            xx2 = np.minimum(x2[i], x2[i + 1:])
+            yy2 = np.minimum(y2[i], y2[i + 1:])
+            inter = np.maximum(xx2 - xx1, 0) * np.maximum(yy2 - yy1, 0)
+            iou = inter / np.maximum(areas[i] + areas[i + 1:] - inter, 1e-9)
+            alive[i + 1:] &= iou < iou_thr
+    keep = np.asarray(keep, dtype=np.int64)
+    return keep[np.argsort(-scores[keep])] if keep.size else keep
+
+
+def _onnx_forward(ctx, items):
+    """ONNX 后端前向：list[(chw, sf, off, (fw, fh))] → list[pack]。"""
+    sess = ctx["onnx_sess"]
+    in_name = ctx["onnx_input"]
+    canvas_w, canvas_h = ctx["onnx_w"], ctx["onnx_h"]
+    conf_thr = ctx["CONF_THRESHOLDS"]
+    mask_needed = ctx["POLYGON_NEEDED_CLASS_IDS"]
+    want_polygons = ctx["want_polygons"]
+    iou_thr = float(ctx.get("onnx_nms_iou", 0.6) or 0.6)
+    max_per_img = int(ctx.get("max_per_img", 100) or 100)
+    # 与 torch 后端同口径: --score-thr 是"进 NMS 之前"的统一下限
+    min_thr = max(min(conf_thr.values()) if conf_thr else 0.05,
+                  float(ctx.get("score_thr") or 0.0))
+    packs = []
+    for arr, sf, _off, _fh in items:
+        outs = sess.run(None, {in_name: arr})
+        rows = outs[0][0]
+        proto = outs[1][0] if len(outs) > 1 else None
+        pack = {"n": 0, "bboxes": None, "scores": None, "labels": None,
+                "masks": None, "masks_indices": None, "polygons": None}
+        if rows.size == 0:
+            packs.append(pack)
+            continue
+        ncol = int(rows.shape[1])
+        # 1) 先按"最低类别阈值"粗筛（导出模型每类只有 TopK 50 行）
+        pre = np.nonzero(rows[:, 4] >= min_thr)[0]
+        if pre.size == 0:
+            packs.append(pack)
+            continue
+        boxes = rows[pre, 0:4].astype(np.float32)
+        scores = rows[pre, 4].astype(np.float32)
+        labels = rows[pre, 5].astype(np.int64)
+        # 2) 逐类 NMS（导出图里没有 NMS，同类会有多行几乎重合的框）
+        keep = _nms_numpy(boxes, scores, labels, iou_thr)
+        sel = pre[keep]                      # 回到导出表的原始行号（mask 参数从这取）
+        boxes, scores, labels = boxes[keep], scores[keep], labels[keep]
+        # 3) 逐类别阈值（与 torch 后处理同口径），再按得分截断到 max_per_img
+        thr_v = np.array([conf_thr.get(int(c), 0.0) for c in labels.tolist()],
+                         dtype=np.float32)
+        ok = scores >= thr_v
+        if not ok.all():
+            boxes, scores, labels, sel = boxes[ok], scores[ok], labels[ok], sel[ok]
+        if len(scores) > max_per_img:
+            boxes, scores = boxes[:max_per_img], scores[:max_per_img]
+            labels, sel = labels[:max_per_img], sel[:max_per_img]
+        # 4) 画布坐标 → 原图坐标
+        sx, sy = sf
+        boxes = np.stack([boxes[:, 0] / sx, boxes[:, 1] / sy,
+                          boxes[:, 2] / sx, boxes[:, 3] / sy], axis=1)
+        pack.update(n=len(scores), bboxes=boxes, scores=scores, labels=labels)
+        # 5) mask 类别只把 proto 行 + kernel 参数带下去，polygon 由后处理线程解
+        if want_polygons and ncol >= 178 and proto is not None:
+            pend = {}
+            for i, c in enumerate(labels.tolist()):
+                if int(c) in mask_needed:
+                    pend[i] = (rows[sel[i], 6:ncol].astype(np.float32),
+                               rows[sel[i], 0:4].astype(np.float32))
+            if pend:
+                pack["rtm_proto"] = proto
+                pack["rtm_pending"] = pend
+                pack["rtm_geom"] = (canvas_w, canvas_h, sx, sy)
+        packs.append(pack)
+    return packs
+
+
+def _load_onnx(ctx_needed, args, device):
+    """加载 ONNX 模型（默认 DirectML，回退 CPU）。"""
+    import onnxruntime as ort
+    model_path = args.onnx_model or _default_onnx_model()
+    from_bytes = isinstance(model_path, (bytes, bytearray))   # WebUI 加密资产解密后的内存字节
+    if not from_bytes and not os.path.isfile(model_path):
+        print(f"❌ ONNX 模型不存在: {model_path}")
+        print("   请用 --onnx-model 指定（例如 mobile/android/app/src/main/assets/"
+              "rtmdet_tiny_960x544_fp16.onnx），或先执行 src_rtmdet 的导出脚本。")
+        _exit(1)
+    avail = ort.get_available_providers()
+    prefer = (args.ort_provider or "auto").lower()
+    if prefer == "auto":
+        order = [ep for ep in ("DmlExecutionProvider", "CUDAExecutionProvider",
+                               "CPUExecutionProvider") if ep in avail]
+    elif prefer == "dml":
+        order = [ep for ep in ("DmlExecutionProvider", "CPUExecutionProvider") if ep in avail]
+    elif prefer == "cuda":
+        order = [ep for ep in ("CUDAExecutionProvider", "CPUExecutionProvider") if ep in avail]
+    else:
+        order = ["CPUExecutionProvider"]
+    sess = ort.InferenceSession(model_path, providers=order)
+    inp = sess.get_inputs()[0]
+    shape = [d for d in inp.shape]
+    if len(shape) != 4 or any(isinstance(d, str) for d in shape):
+        print(f"❌ ONNX 输入形状不是静态 NCHW: {shape}")
+        _exit(1)
+    _, _, h, w = shape
+    print(f"🧩 ONNX 后端: {'<内存字节>' if from_bytes else model_path}")
+    print(f"   输入 {shape} | 实际 provider: {sess.get_providers()[0]}")
+    print(f"   输出: {[ (o.name, o.shape) for o in sess.get_outputs() ]}")
+    return {
+        "backend": "onnx",
+        "onnx_sess": sess,
+        "onnx_input": inp.name,
+        "onnx_w": int(w),
+        "onnx_h": int(h),
+        "imgsz": int(w),
+        "want_half": False,
+        "onnx_nms_iou": float(args.iou) if args.iou is not None else 0.6,
+        "max_per_img": int(args.max_det) if args.max_det else 100,
+        "score_thr": float(args.score_thr) if args.score_thr is not None else 0.0,
+    }
+
+
+def _default_onnx_model():
+    cands = [
+        _PROJECT_ROOT / "mobile" / "android" / "app" / "src" / "main" / "assets"
+        / "rtmdet_tiny_960x544_fp16.onnx",
+    ]
+    for p in cands:
+        if p.is_file():
+            return str(p)
+    return str(cands[0])
+
+
+# ==================== 流水线：读帧线程 + 后处理线程池 ====================
+class _Immediate:
+    """--post-workers 0 时的替身：结果已算好，接口与 Future 一致。"""
+    __slots__ = ("_v",)
+
+    def __init__(self, v):
+        self._v = v
+
+    def done(self):
+        return True
+
+    def result(self):
+        return self._v
+
+
+def _extract_inst_cpu(inst):
+    """GPU 上的 InstanceData → 纯 CPU 数据（必须在主线程调用，避免 worker 里做 GPU 同步）。"""
+    pack = {"n": 0, "bboxes": None, "scores": None, "labels": None,
+            "masks": None, "masks_indices": None}
+    if inst is None:
+        return pack
+    try:
+        n = int(inst.bboxes.shape[0])
+    except Exception:
+        n = 0
+    pack["n"] = n
+    if not n:
+        return pack
+    pack["bboxes"] = inst.bboxes.detach().float().cpu().numpy()
+    pack["scores"] = inst.scores.detach().float().cpu().numpy()
+    pack["labels"] = inst.labels.detach().cpu().numpy()
+    masks = getattr(inst, "masks", None)
+    if masks is not None and torch.is_tensor(masks):
+        pack["masks"] = masks.detach().cpu().numpy()
+        mi = getattr(inst, "masks_indices", None)
+        if mi is not None and torch.is_tensor(mi):
+            pack["masks_indices"] = mi.detach().cpu().numpy()
+    else:
+        # 推理快速路径：head 把"只含 mask 类别"的掩码 + 布尔标记放进了 metainfo。
+        # 索引映射在这里算（消费者本来就要 .cpu() 同步，不额外增加同步点）。
+        meta = getattr(inst, "metainfo", None) or {}
+        mc = meta.get("masks_compact")
+        mn = meta.get("masks_need")
+        if mc is not None and torch.is_tensor(mc):
+            need_np = (mn.detach().cpu().numpy().astype(bool)
+                       if (mn is not None and torch.is_tensor(mn))
+                       else None)
+            pack["masks"] = mc.detach().cpu().numpy()
+            pack["masks_indices"] = (np.nonzero(need_np)[0] if need_np is not None else None)
+    return pack
+
+
+def _post_frame(ctx, pack, frame_raw, fidx, fps, out_w, out_h):
+    """后处理单帧（纯 CPU，可在 worker 线程里跑）。
+
+    返回 dict：json 行、该帧 counts、ball_pos、以及（需要时）画好的检测可视化帧。
+    """
+    CLASS_CONFIG = ctx["CLASS_CONFIG"]
+    CLASS_NAMES = ctx["CLASS_NAMES"]
+    CONF_THRESHOLDS = ctx["CONF_THRESHOLDS"]
+    COLORS = ctx["COLORS"]
+    BALL_CLASS_ID = ctx["BALL_CLASS_ID"]
+    TABLE_CLASS_ID = ctx["TABLE_CLASS_ID"]
+    NET_CLASS_ID = ctx["NET_CLASS_ID"]
+    POLYGON_NEEDED = ctx["POLYGON_NEEDED_CLASS_IDS"]
+    want_polygons = ctx["want_polygons"]
+    poly_approx = ctx.get("poly_approx", 0.002)
+    n = pack["n"]
+    frame_counts = {c: 0 for c in CLASS_CONFIG}
+    frame_dets = []
+    best = {}
+    frame_dets_counts = frame_counts
+
+    bboxes = pack["bboxes"]
+    scores = pack["scores"]
+    labels = pack["labels"]
+    masks = pack["masks"]
+    # masks 可能是"只含 mask 类别"的紧凑张量 → 用 masks_indices 建 检测下标→行号 映射
+    row_of = None
+    if masks is not None and pack["masks_indices"] is not None:
+        row_of = {int(k): r for r, k in enumerate(pack["masks_indices"].tolist())}
+
+    def _mask_of(i):
+        if masks is None:
+            return None
+        r = i if row_of is None else row_of.get(i)
+        if r is None or r >= len(masks):
+            return None
+        return masks[r]
+
+    for i in range(n):
+        cls_id = int(labels[i])
+        c = float(scores[i])
+        if cls_id not in CLASS_CONFIG or c < CONF_THRESHOLDS.get(cls_id, 0.0):
+            continue
+        x1, y1, x2, y2 = [float(v) for v in bboxes[i]]
+        if x2 <= x1 or y2 <= y1:
+            continue
+        name = CLASS_CONFIG[cls_id]["name"]
+        poly = None
+        poly_map = pack.get("polygons")
+        if poly_map is not None:
+            poly = poly_map.get(i)
+        if poly is None and want_polygons and cls_id in POLYGON_NEEDED:
+            m = _mask_of(i)
+            if m is not None:
+                try:
+                    poly = mask_to_polygon(m.astype(bool), approx_eps_ratio=poly_approx)
+                except Exception:
+                    poly = None
+        if poly is None and cls_id in POLYGON_NEEDED:
+            # ONNX 后端: proto + 逐实例 kernel → 原图像素精度解掩码
+            pend = pack.get("rtm_pending")
+            ent = pend.get(i) if pend else None
+            if ent is not None:
+                gw, gh, gsx, gsy = pack["rtm_geom"]
+                try:
+                    poly = _mask_polygon(pack["rtm_proto"], ent[0], ent[1],
+                                         gw, gh, (gsx, gsy), poly_approx)
+                except Exception:
+                    poly = None
+        if poly is None and want_polygons and cls_id in POLYGON_NEEDED:
+            # 退化: 用 bbox 四角作 polygon
+            poly = [[round(x1, 1), round(y1, 1)], [round(x2, 1), round(y1, 1)],
+                    [round(x2, 1), round(y2, 1)], [round(x1, 1), round(y2, 1)]]
+        det = {"class_id": cls_id, "class": name, "confidence": round(c, 3),
+               "bbox": [x1, y1, x2, y2], "polygon": poly}
+        frame_dets.append(det)
+        frame_dets_counts[cls_id] += 1
+        if cls_id not in best or c > best[cls_id]["confidence"]:
+            best[cls_id] = det
+
+    ball_det = best.get(BALL_CLASS_ID)
+    bx = by = 0.0
+    ball_pos = None
+    if ball_det:
+        b = ball_det["bbox"]
+        bx, by = (b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5
+        ball_pos = (bx, by)
+
+    out_frame = None
+    if frame_raw is not None:
+        out_frame = cv2.resize(frame_raw, (out_w, out_h))
+        if masks is not None:
+            for i in range(n):
+                cid = int(labels[i])
+                if cid not in (TABLE_CLASS_ID, NET_CLASS_ID):
+                    continue
+                m = _mask_of(i)
+                if m is None:
+                    continue
+                try:
+                    mm = cv2.resize(m.astype(np.uint8), (out_w, out_h),
+                                    interpolation=cv2.INTER_NEAREST).astype(bool)
+                except Exception:
+                    continue
+                color = (255, 0, 255) if cid == TABLE_CLASS_ID else (255, 255, 255)
+                alpha = 0.3 if cid == TABLE_CLASS_ID else 0.4
+                draw_mask_overlay_inplace(out_frame, mm, color, alpha)
+        elif want_polygons and frame_dets:
+            sxd0 = out_w / float(frame_raw.shape[1])
+            syd0 = out_h / float(frame_raw.shape[0])
+            for d in frame_dets:
+                if d["class"] not in ("table", "net") or not d.get("polygon"):
+                    continue
+                pts = np.array([[int(px * sxd0), int(py * syd0)]
+                                for px, py in d["polygon"]], np.int32)
+                if len(pts) < 3:
+                    continue
+                color = (255, 0, 255) if d["class"] == "table" else (255, 255, 255)
+                overlay = out_frame.copy()
+                cv2.fillPoly(overlay, [pts], color)
+                cv2.addWeighted(overlay, 0.3, out_frame, 0.7, 0, out_frame)
+        sxd = out_w / float(frame_raw.shape[1])
+        syd = out_h / float(frame_raw.shape[0])
+        scaled = [{**d, "bbox": [d["bbox"][0] * sxd, d["bbox"][1] * syd,
+                                 d["bbox"][2] * sxd, d["bbox"][3] * syd]}
+                  for d in frame_dets]
+        draw_detections(out_frame, scaled, COLORS)
+
+    log_obj = {
+        "frame": fidx,
+        "timestamp": round(fidx / fps, 2),
+        "counts": {CLASS_NAMES[cid]: frame_dets_counts[cid] for cid in CLASS_NAMES},
+        "ball_pos": (round(bx, 1), round(by, 1)) if ball_pos else None,
+        "detections": [
+            {"class": d["class"], "confidence": d["confidence"],
+             "bbox": [round(x, 1) for x in d["bbox"]],
+             "polygon": d.get("polygon")}
+            for d in frame_dets
+        ],
+    }
+    return {"line": json.dumps(log_obj, ensure_ascii=False) + "\n",
+            "counts": frame_dets_counts, "out_frame": out_frame}
+
+
+def _post_frame_safe(ctx, pack, frame_raw, fidx, fps, out_w, out_h):
+    """worker 入口：单帧后处理失败不影响整片（返回空帧记录）。"""
+    try:
+        return _post_frame(ctx, pack, frame_raw, fidx, fps, out_w, out_h)
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠️ 第 {fidx} 帧后处理失败: {type(e).__name__}: {e}")
+        return {"line": json.dumps({"frame": fidx, "timestamp": round(fidx / fps, 2),
+                                    "counts": {}, "ball_pos": None, "detections": []},
+                                   ensure_ascii=False) + "\n",
+                "counts": {}, "out_frame": None}
+
+
+class _Forwarder(threading.Thread):
+    """GPU 前瞻线程：主线程做后处理/写盘时，GPU 已经在算下一批（对齐 v8 的 --overlap）。"""
+
+    def __init__(self, ctx, in_q, out_q):
+        super().__init__(name="rtmdet-forward", daemon=True)
+        self.ctx = ctx
+        self.in_q = in_q
+        self.out_q = out_q
+
+    def run(self):
+        try:
+            while True:
+                item = self.in_q.get()
+                if item is None:
+                    break
+                seq, payload = item
+                try:
+                    res = _forward_packs(self.ctx, payload)
+                    self.out_q.put((seq, res, None))
+                except Exception as e:  # noqa: BLE001
+                    self.out_q.put((seq, None, e))
+        finally:
+            self.out_q.put(None)
+
+
+class _BatchReader(threading.Thread):
+    """读帧线程：解码 + letterbox + 建 tensor，把 batch 投进有界队列（>=1 即可）。
+
+    `--no-detection-video` 时不保留原始帧（省内存）；需要可视化时把原始帧一起带过去。
+    """
+
+    def __init__(self, cap, ctx, batch_size, max_frames, q, keep_frames):
+        super().__init__(name="rtmdet-reader", daemon=True)
+        self.cap = cap
+        self.ctx = ctx
+        self.batch_size = batch_size
+        self.max_frames = max_frames
+        self.q = q
+        self.keep_frames = keep_frames
+
+    def run(self):
+        idx = 0
+        try:
+            while True:
+                if self.max_frames and idx >= self.max_frames:
+                    break
+                frames, idxs = [], []
+                for _ in range(self.batch_size):
+                    if self.max_frames and idx >= self.max_frames:
+                        break
+                    ret, frame = self.cap.read()
+                    if not ret:
+                        break
+                    frames.append(frame)
+                    idxs.append(idx)
+                    idx += 1
+                if not frames:
+                    break
+                actual = len(frames)
+                # 尾批用零帧 padding 到固定 batch（MIOpen 的卷积算法与 batch 形状相关）
+                padded = frames
+                if 0 < actual < self.batch_size:
+                    pad = np.zeros_like(frames[-1])
+                    padded = frames + [pad] * (self.batch_size - actual)
+                payload = _prep_batch(self.ctx, padded)
+                self.q.put((idxs, frames if self.keep_frames else None,
+                            payload, actual))
+        finally:
+            self.q.put(None)
 
 
 def warmup(ctx, device, batch_size=1):
@@ -1211,8 +1858,11 @@ def process_one_video(video_path, args, ctx, output_dir=None):
             out_h += 1
 
         output_video_path = os.path.join(out_dir, "pingpong_detection.mp4")
+        # 可视化视频默认关闭（只产出 jsonl）；--detection-video 显式开启
+        want_detection_video = bool(getattr(args, "detection_video", False)) \
+            and not bool(getattr(args, "no_detection_video", False))
         out_video = None
-        if not args.no_detection_video:
+        if want_detection_video:
             if args.writer_backend == "ffmpeg" and shutil.which("ffmpeg"):
                 out_video = FFmpegWriter(output_video_path, out_w, out_h, fps,
                                          prefer=args.encoder, amf_quality=args.amf_quality,
@@ -1224,12 +1874,11 @@ def process_one_video(video_path, args, ctx, output_dir=None):
                 out_video = cv2.VideoWriter(output_video_path, fourcc, fps, (out_w, out_h))
                 print(f"🎬 OpenCV writer @ {out_w}x{out_h} fps={fps}")
         else:
-            print("⏭️  跳过检测可视化视频 (--no-detection-video)")
+            print("⏭️  跳过检测可视化视频 （默认只出 jsonl；要可视化请加 --detection-video）")
 
         total_counts = {c: 0 for c in CLASS_CONFIG}
         empty_frames = 0
         batch_size = max(1, args.batch_size)
-        frame_idx = 0
         processed = 0
         start_time = datetime.now()
         last_log = start_time
@@ -1240,139 +1889,94 @@ def process_one_video(video_path, args, ctx, output_dir=None):
         if total_frames > 0:
             print(f"\n🚀 开始推理: {total_frames:,} 帧, batch={batch_size}, "
                   f"imgsz={ctx['imgsz']}, pad={ctx.get('pad_mode')}, "
-                  f"half={ctx.get('want_half')}")
+                  f"half={ctx.get('want_half')}, "
+                  f"后处理线程={max(0, int(args.post_workers))}, "
+                  f"预取={max(1, int(args.prefetch_batches))}批")
         else:
             print(f"\n🚀 开始推理 (总帧数未知), batch={batch_size}")
 
-        with open(log_path, "w", encoding="utf-8") as log_f:
+        post_workers = max(0, int(args.post_workers))
+        prefetch = max(1, int(args.prefetch_batches))
+        # 流水线: 读帧线程 → 主线程 GPU 前向 → 后处理线程池 → 主线程按序落盘
+        read_q = queue.Queue(maxsize=prefetch)
+        reader = _BatchReader(cap, ctx, batch_size,
+                              int(args.max_frames or 0), read_q,
+                              keep_frames=want_detection_video)
+        pool = (ThreadPoolExecutor(max_workers=post_workers,
+                                   thread_name_prefix="rtmdet-post")
+                if post_workers > 0 else None)
+        pending = collections.deque()           # (fidx, Future) 按帧序
+        max_pending = max(4, batch_size * (post_workers if pool else 1) * 2)
+
+        log_f = open(log_path, "w", encoding="utf-8")
+
+        def _write_payload(fidx, payload):
+            nonlocal processed, empty_frames
+            log_f.write(payload["line"])
+            if out_video is not None and payload.get("out_frame") is not None:
+                out_video.write(payload["out_frame"])
+            for cid, cnum in payload["counts"].items():
+                total_counts[cid] += cnum
+            if not any(v > 0 for v in payload["counts"].values()):
+                empty_frames += 1
+            processed += 1
+
+        def _submit_results(results, meta):
+            """把一批推理结果按帧投给后处理线程池（保持帧序）。"""
+            _seq, idxs, frames_keep, actual = meta
+            if actual != len(results):
+                results = results[:actual]
+            for k in range(actual):
+                fidx = idxs[k]
+                pack = results[k]
+                fraw = frames_keep[k] if frames_keep is not None else None
+                if pool is not None:
+                    fut = pool.submit(_post_frame_safe, ctx, pack, fraw, fidx,
+                                      fps, out_w, out_h)
+                else:
+                    fut = _Immediate(_post_frame_safe(ctx, pack, fraw, fidx,
+                                                      fps, out_w, out_h))
+                pending.append((fidx, fut))
+
+        reader.start()
+        forwarder = None
+        if bool(getattr(args, "overlap", False)):
+            fwd_in = queue.Queue(maxsize=2)
+            fwd_out = queue.Queue(maxsize=2)
+            forwarder = _Forwarder(ctx, fwd_in, fwd_out)
+            forwarder.start()
+        outstanding = None          # (seq, idxs, frames_keep, actual)
+        fwd_seq = 0
+        try:
             while True:
-                if args.max_frames and args.max_frames > 0 and frame_idx >= args.max_frames:
+                item = read_q.get()
+                if item is None:
                     break
-                batch_frames = []
-                batch_idxs = []
-                for _ in range(batch_size):
-                    if args.max_frames and args.max_frames > 0 and frame_idx >= args.max_frames:
-                        break
-                    ret, frame = cap.read()
-                    if not ret:
-                        break
-                    batch_frames.append(frame)
-                    batch_idxs.append(frame_idx)
-                    frame_idx += 1
-                if not batch_frames:
-                    break
+                idxs, frames_keep, payload, actual = item
+                if forwarder is not None:
+                    fwd_in.put((fwd_seq, payload))
+                    if outstanding is not None:
+                        _out = fwd_out.get()
+                        if _out is None:
+                            raise RuntimeError("前向线程意外退出")
+                        seq, res, err = _out
+                        if err is not None:
+                            raise err
+                        _submit_results(res, outstanding)
+                    outstanding = (fwd_seq, idxs, frames_keep, actual)
+                    fwd_seq += 1
+                else:
+                    results = _forward_packs(ctx, payload)
+                    _submit_results(results, (0, idxs, frames_keep, actual))
 
-                # 尾批用零帧 padding 到固定 batch：MIOpen 的卷积算法与 batch 形状相关，
-                # 形状一变就要重新编译（实测 960 下约 10s），保持定长可避免尾批卡顿。
-                actual_n = len(batch_frames)
-                if 0 < actual_n < batch_size:
-                    pad = np.zeros_like(batch_frames[-1])
-                    batch_frames = batch_frames + [pad] * (batch_size - actual_n)
-
-                results = _run_batch(ctx, batch_frames)
-                if actual_n != len(batch_frames):
-                    batch_frames = batch_frames[:actual_n]
-                    results = results[:actual_n]
-
-                for frame_raw, fidx, res in zip(batch_frames, batch_idxs, results):
-                    frame_counts = {c: 0 for c in CLASS_CONFIG}
-                    frame_dets = []
-                    best = {}
-
-                    inst = getattr(res, "pred_instances", None)
-                    n = 0
-                    if inst is not None:
-                        try:
-                            n = int(inst.bboxes.shape[0])
-                        except Exception:
-                            n = 0
-                    bboxes = inst.bboxes.detach().float().cpu().numpy() if n else None
-                    scores = inst.scores.detach().float().cpu().numpy() if n else None
-                    labels = inst.labels.detach().cpu().numpy() if n else None
-                    masks = getattr(inst, "masks", None) if n else None
-                    if masks is not None and not torch.is_tensor(masks):
-                        masks = None
-
-                    for i in range(n):
-                        cls_id = int(labels[i])
-                        c = float(scores[i])
-                        if cls_id not in CLASS_CONFIG or c < CONF_THRESHOLDS.get(cls_id, 0.0):
-                            continue
-                        x1, y1, x2, y2 = [float(v) for v in bboxes[i]]
-                        if x2 <= x1 or y2 <= y1:
-                            continue
-                        name = CLASS_CONFIG[cls_id]["name"]
-                        poly = None
-                        if want_polygons and cls_id in POLYGON_NEEDED and masks is not None:
-                            try:
-                                m = masks[i].detach().cpu().numpy().astype(bool)
-                                poly = mask_to_polygon(m, approx_eps_ratio=args.poly_approx)
-                            except Exception:
-                                poly = None
-                        if poly is None and want_polygons and cls_id in POLYGON_NEEDED:
-                            # 退化: 用 bbox 四角作 polygon
-                            poly = [[round(x1, 1), round(y1, 1)], [round(x2, 1), round(y1, 1)],
-                                    [round(x2, 1), round(y2, 1)], [round(x1, 1), round(y2, 1)]]
-                        det = {"class_id": cls_id, "class": name, "confidence": round(c, 3),
-                               "bbox": [x1, y1, x2, y2], "polygon": poly}
-                        frame_dets.append(det)
-                        frame_counts[cls_id] += 1
-                        if cls_id not in best or c > best[cls_id]["confidence"]:
-                            best[cls_id] = det
-
-                    ball_det = best.get(BALL_CLASS_ID)
-                    bx = by = 0.0
-                    ball_pos = None
-                    if ball_det:
-                        b = ball_det["bbox"]
-                        bx, by = (b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5
-                        ball_pos = (bx, by)
-
-                    if out_video is not None:
-                        out_frame = cv2.resize(frame_raw, (out_w, out_h))
-                        if masks is not None:
-                            for i in range(n):
-                                cid = int(labels[i])
-                                if cid not in (TABLE_CLASS_ID, NET_CLASS_ID):
-                                    continue
-                                try:
-                                    mm = masks[i].detach().cpu().numpy().astype(np.uint8)
-                                    mm = cv2.resize(mm, (out_w, out_h),
-                                                    interpolation=cv2.INTER_NEAREST).astype(bool)
-                                except Exception:
-                                    continue
-                                color = (255, 0, 255) if cid == TABLE_CLASS_ID else (255, 255, 255)
-                                alpha = 0.3 if cid == TABLE_CLASS_ID else 0.4
-                                draw_mask_overlay_inplace(out_frame, mm, color, alpha)
-
-                        sxd = out_w / float(frame_raw.shape[1])
-                        syd = out_h / float(frame_raw.shape[0])
-                        scaled = [{**d, "bbox": [d["bbox"][0] * sxd, d["bbox"][1] * syd,
-                                                 d["bbox"][2] * sxd, d["bbox"][3] * syd]}
-                                  for d in frame_dets]
-                        draw_detections(out_frame, scaled, COLORS)
-                        out_video.write(out_frame)
-
-                    timestamp = fidx / fps
-                    log_obj = {
-                        "frame": fidx,
-                        "timestamp": round(timestamp, 2),
-                        "counts": {CLASS_NAMES[cid]: frame_counts[cid] for cid in CLASS_NAMES},
-                        "ball_pos": (round(bx, 1), round(by, 1)) if ball_pos else None,
-                        "detections": [
-                            {"class": d["class"], "confidence": d["confidence"],
-                             "bbox": [round(x, 1) for x in d["bbox"]],
-                             "polygon": d.get("polygon")}
-                            for d in frame_dets
-                        ],
-                    }
-                    log_f.write(json.dumps(log_obj, ensure_ascii=False) + "\n")
-
-                    for cid, cnum in frame_counts.items():
-                        total_counts[cid] += cnum
-                    if not any(v > 0 for v in frame_counts.values()):
-                        empty_frames += 1
-                    processed += 1
+                # 非阻塞地按序落盘：GPU 可以立刻开始下一批前向
+                while pending and pending[0][1].done():
+                    fidx, fut = pending.popleft()
+                    _write_payload(fidx, fut.result())
+                # 背压：后处理落后太多时阻塞等待最老的一帧，避免 pending 无限增长
+                while len(pending) > max_pending:
+                    fidx, fut = pending.popleft()
+                    _write_payload(fidx, fut.result())
 
                 # 定期 flush + 进度
                 now = datetime.now()
@@ -1415,6 +2019,33 @@ def process_one_video(video_path, args, ctx, output_dir=None):
                     last_log = now
                     last_idx = processed
 
+            # 收尾：把剩余结果全部按序落盘
+            if forwarder is not None and outstanding is not None:
+                _out = fwd_out.get()
+                if _out is not None:
+                    seq, res, err = _out
+                    if err is not None:
+                        raise err
+                    _submit_results(res, outstanding)
+                outstanding = None
+            while pending:
+                fidx, fut = pending.popleft()
+                _write_payload(fidx, fut.result())
+        finally:
+            if forwarder is not None:
+                try:
+                    fwd_in.put(None)
+                except Exception:
+                    pass
+                forwarder.join(timeout=10)
+            if pool is not None:
+                pool.shutdown(wait=True)
+            try:
+                log_f.flush()
+                log_f.close()
+            except Exception:
+                pass
+
         cap.release()
         if out_video is not None:
             out_video.release()
@@ -1439,6 +2070,12 @@ def process_one_video(video_path, args, ctx, output_dir=None):
         print(f"📄 raw_detections.jsonl: {log_path}")
         if out_video is not None:
             print(f"🎬 pingpong_detection.mp4: {output_video_path}")
+        # 本脚本只做逐帧推理：明确给出下一步（剪辑/渲染）的命令，避免以为流程断了
+        print("\nℹ️ 本脚本只做逐帧推理，**不剪辑、不渲染特效**。要高光成片请接着跑（可直接复制）：")
+        print(f"   conda run -n rtmdet python src_rtmdet/run_pipeline_rtmdet.py `")
+        print(f"       --video \"{video_path}\" --skip-inference `")
+        print(f"       --raw-detections \"{log_path}\" --work-dir \"{out_dir}\"")
+        print("   （或者不加 --skip-inference 直接让流水线重跑推理 + 渲染）")
         return True, log_path
     except Exception as e:
         print(f"❌ process_one_video error: {e}")
@@ -1468,27 +2105,76 @@ def _exit(code):
     os._exit(code)
 
 
+_ONNX_SUFFIXES = {".onnx"}
+_TORCH_SUFFIXES = {".pth", ".pt", ".ckpt"}
+
+
+def _resolve_backend(args):
+    """按 `--model` 后缀自动选后端：.onnx → onnx，.pth/.pt/.ckpt → torch。
+
+    显式 `--backend torch|onnx` 优先（与后缀冲突时以显式为准并告警）。
+    选 onnx 时顺手把 `--onnx-model` 指向 `--model`，这样只给一个 `--model x.onnx`
+    就够，不用再记 `--backend onnx --onnx-model ...`。
+    """
+    explicit = str(getattr(args, "backend", "auto") or "auto").lower()
+    model_path = str(getattr(args, "model", "") or "")
+    suffix = Path(model_path).suffix.lower() if model_path else ""
+    onnx_model = getattr(args, "onnx_model", None)
+
+    if suffix in _ONNX_SUFFIXES:
+        auto = "onnx"
+        if onnx_model and os.path.abspath(onnx_model) != os.path.abspath(model_path):
+            print(f"ℹ️ --model 是 ONNX 文件，已忽略 --onnx-model（{onnx_model}）")
+        args.onnx_model = model_path
+    elif suffix in _TORCH_SUFFIXES:
+        auto = "onnx" if onnx_model else "torch"
+    elif onnx_model:
+        auto = "onnx"
+    else:
+        auto = "torch"
+
+    backend = auto if explicit == "auto" else explicit
+    if explicit != "auto" and explicit != auto:
+        print(f"⚠️ --backend {explicit} 与 --model 后缀（{suffix or '无'}）不一致，按 --backend 执行")
+    if backend == "torch" and suffix in _ONNX_SUFFIXES:
+        raise SystemExit(f"❌ --backend torch 无法加载 ONNX 文件（{Path(model_path).name}）；"
+                         f"去掉 --backend（默认按后缀自动选）或改用 --backend onnx")
+    if backend == "onnx" and not getattr(args, "onnx_model", None) and suffix in _ONNX_SUFFIXES:
+        args.onnx_model = model_path
+    print(f"🧭 推理后端: {backend}（"
+          + ("--backend 指定" if explicit != "auto" else f"按 --model 后缀 {suffix or '无'} 自动选择")
+          + "）")
+    return backend
+
+
 def main():
     args = parse_args()
+    args.backend = _resolve_backend(args)
 
-    if args.device.isdigit():
-        device = f"cuda:{args.device}"
+    if str(args.backend) == "onnx":
+        # ONNX 后端不需要 torch/cuda；device 只用于日志
+        device = "cpu" if not str(args.device).isdigit() else f"cuda:{args.device}"
     else:
-        device = args.device
-    if str(device).startswith("cuda") and not torch.cuda.is_available():
-        print("⚠️ 未检测到 GPU, 回退 CPU")
-        device = "cpu"
+        _require_torch()
+        if args.device.isdigit():
+            device = f"cuda:{args.device}"
+        else:
+            device = args.device
+        if str(device).startswith("cuda") and not torch.cuda.is_available():
+            print("⚠️ 未检测到 GPU, 回退 CPU")
+            device = "cpu"
 
-    if torch.cuda.is_available() and device != "cpu":
-        try:
-            torch.backends.cudnn.benchmark = True
-        except Exception:
-            pass
+        if torch.cuda.is_available() and device != "cpu":
+            try:
+                torch.backends.cudnn.benchmark = True
+            except Exception:
+                pass
 
     print("=" * 60)
-    print(f"🏓 PingPong Video Inference [RTMDet-Ins] [Platform: {platform.system()}]")
+    print(f"🏓 PingPong Video Inference [RTMDet-Ins / {args.backend}] "
+          f"[Platform: {platform.system()}]")
     print("=" * 60)
-    if device != "cpu":
+    if str(args.backend) == "torch" and device != "cpu":
         try:
             dev_idx = int(args.device) if args.device.isdigit() else 0
             print(f"GPU: {torch.cuda.get_device_name(dev_idx)}")
@@ -1496,10 +2182,22 @@ def main():
             pass
 
     t0 = time.time()
-    model, class_names, imgsz, want_half = load_rtmdet_model(args, device)
+    if str(args.backend) == "onnx":
+        if args.half:
+            print("ℹ️ --half 对 onnx 后端无效（导出模型已是 fp16 权重）")
+        base = _load_onnx(None, args, device)
+        if args.classes:
+            class_names = [s.strip() for s in args.classes.split(",") if s.strip()]
+        else:
+            class_names = list(_DEFAULT_CLASS_NAMES)
+        ctx = build_context(None, class_names, base["imgsz"], False, device, args)
+        ctx.update(base)
+    else:
+        model, class_names, imgsz, want_half = load_rtmdet_model(args, device)
+        ctx = build_context(model, class_names, imgsz, want_half, device, args)
+        ctx["backend"] = "torch"
     print(f"[BENCHMARK] model_loaded time={time.time() - t0:.1f}s")
 
-    ctx = build_context(model, class_names, imgsz, want_half, device, args)
     if args.warmup:
         warmup(ctx, device, args.batch_size)
 
@@ -1539,6 +2237,13 @@ def main():
             for f in failed:
                 print(f"  - {f}")
             _exit(1)
+        print("\n" + "=" * 70)
+        print("💡 以上只是逐帧推理。要高光剪辑/特效渲染，两种方式：")
+        print("   ① 逐个视频执行上面打印的 run_pipeline_rtmdet.py 命令（--skip-inference，复用已有 jsonl）")
+        print("   ② 一条命令重跑（推理 + 渲染一条龙，支持目录）：")
+        print(f"      conda run -n rtmdet python src_rtmdet/run_pipeline_rtmdet.py "
+              f"--video \"{args.video}\" --model \"{args.model}\"")
+        print("=" * 70)
     else:
         if not args.video:
             print("❌ 需指定 --video (视频文件或目录) / --video-list-file")

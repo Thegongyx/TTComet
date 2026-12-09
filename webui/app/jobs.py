@@ -28,6 +28,7 @@ from pathlib import Path
 import inference_job
 from highlight_bridge import run_highlight
 from onnx_engine import DetectorConfig, OnnxDetector
+from rtmdet_engine import RtmDetDetector
 from postprocess_bridge import run_narration, run_watermark
 
 VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".flv",
@@ -246,10 +247,14 @@ class Job:
 class JobManager:
     """串行任务队列；模型按档位分别常驻，批量视频共用。"""
 
-    def __init__(self, workspace: str, models: dict[str, str], default_model: str):
+    def __init__(self, workspace: str, models: dict[str, str], default_model: str,
+                 model_kinds: dict[str, str] | None = None,
+                 model_defaults: dict[str, dict] | None = None):
         self.workspace = os.path.abspath(workspace)
         self.models = dict(models)
         self.default_model = default_model
+        self.model_kinds = dict(model_kinds or {})
+        self.model_defaults = dict(model_defaults or {})
         os.makedirs(self.workspace, exist_ok=True)
         self.jobs: dict[str, Job] = {}
         self._q: queue.Queue = queue.Queue()
@@ -499,25 +504,44 @@ class JobManager:
             job.add_log(f"未知模型档位 {mid}，回退到 {self.default_model}")
             mid = self.default_model
 
+        # 该模型位的默认阈值（UI 没给值时兜底；rd960 走 RTMDet 口径）
+        md = self.model_defaults.get(mid, {})
+
+        def _p(key):
+            v = job.params.get(key)
+            return md.get(key) if (v is None or v == "") else v
+
+        def _optf(val):
+            if val is None or val == "":
+                return None
+            try:
+                return float(val)
+            except (TypeError, ValueError):
+                return None
+
         cfg = DetectorConfig(
-            conf_ball=float(job.params.get("conf_ball", 0.10)),
-            conf_player=_opt_float(job.params, "conf_player"),
-            conf_racket=_opt_float(job.params, "conf_racket"),
-            conf_table=_opt_float(job.params, "conf_table"),
-            conf_net=_opt_float(job.params, "conf_net"),
+            conf_ball=_optf(_p("conf_ball")) or 0.10,
+            conf_player=_optf(_p("conf_player")),
+            conf_racket=_optf(_p("conf_racket")),
+            conf_table=_optf(_p("conf_table")),
+            conf_net=_optf(_p("conf_net")),
             iou=float(job.params.get("iou", 0.45)),
         )
         det = self._detectors.get(mid)
         if det is None:
             job.add_log(f"加载模型[{mid}]: {os.path.basename(self.models[mid])} ...")
-            det = OnnxDetector(self.models[mid], cfg)
+            cls = RtmDetDetector if self.model_kinds.get(mid, "yolo") == "rtmdet" else OnnxDetector
+            det = cls(self.models[mid], cfg)
             self._detectors[mid] = det
             job.add_log(f"模型就绪[{mid}]: 后端 {det.providers}, "
                         f"输入 {det.imgsz}, dtype {det.input_dtype.__name__}")
         else:
             # 复用已加载的会话，只替换检测参数（阈值/NMS）
             cfg.imgsz = det.imgsz
-            det.cfg = cfg
+            if hasattr(det, "set_cfg"):
+                det.set_cfg(cfg)
+            else:
+                det.cfg = cfg
             job.add_log(f"复用已加载模型[{mid}]（不重新冷启动）")
         return det, mid
 
@@ -596,10 +620,17 @@ class JobManager:
                       if k not in ("model", "output_dir", "conf_ball", "iou",
                                    "conf_player", "conf_racket",
                                    "conf_table", "conf_net")}
+            # 该模型位的默认高光阈值兜底（rd960 = RTMDet 口径 0.47 / 0.71）；
+            # UI 显式填了就以 UI 为准
+            _md = self.model_defaults.get(model_id, {})
+            for _k in ("ball_conf", "table_conf"):
+                if _md.get(_k) is not None and job.params.get(_k) in (None, ""):
+                    params.setdefault(_k, _md[_k])
             # WebUI 默认输出详细日志；用户显式关掉时 params 里已有 False，不会覆盖
             params.setdefault("debug", True)
+            script_kind = "rtmdet" if self.model_kinds.get(model_id) == "rtmdet" else "yolo"
             hl = run_highlight(highlight_video, inf["jsonl"], output, params,
-                               log=job.add_log)
+                               log=job.add_log, script_kind=script_kind)
             item.result["highlight"] = hl
 
             self._compress_jsonl(job, inf["jsonl"])

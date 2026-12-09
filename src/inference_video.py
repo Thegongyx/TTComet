@@ -182,6 +182,8 @@ def parse_args():
     parser.add_argument("--overlap-queue", type=int, default=3,
                         help="[perf] --overlap 下的结果队列深度 (批数)。越大越能吸收抖动, 但越占显存/内存")
     # [perf] 跳过检测可视化视频
+    parser.add_argument("--detection-video", action="store_true",
+                        help="生成检测可视化视频（默认不生成，只出 raw_detections.jsonl）")
     parser.add_argument("--no-detection-video", action="store_true",
                         help="[perf] 不生成 pingpong_detection.mp4 (可视化视频)。raw_detections.jsonl "
                              "仍完整输出 (含所有类别与 table/net polygon)。run_pipeline 的高光步骤只用 "
@@ -987,10 +989,11 @@ def process_one_video(video_path, args, ctx, output_dir=None):
             out_height += 1
 
         output_video_path = os.path.join(output_dir_or_ctx, "pingpong_detection.mp4")
-        want_video = not getattr(args, "no_detection_video", False)
+        want_video = bool(getattr(args, "detection_video", False)) \
+        and not bool(getattr(args, "no_detection_video", False))
         if not want_video:
             out_video = None
-            print("🎬 已跳过检测可视化视频 (--no-detection-video): 只产出 raw_detections.jsonl")
+            print("🎬 已跳过检测可视化视频 （默认只出 raw_detections.jsonl；要可视化加 --detection-video）: 只产出 raw_detections.jsonl")
         elif args.writer_backend == "ffmpeg" and shutil.which("ffmpeg"):
             out_video = FFmpegWriter(output_video_path, out_width, out_height, fps,
                                      prefer=args.encoder, amf_quality=args.amf_quality,

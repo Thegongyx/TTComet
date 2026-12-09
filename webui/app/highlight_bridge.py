@@ -81,54 +81,57 @@ _BOOL_FLAGS = {"no_audio", "debug", "court_cluster", "no_highlight_prepend", "no
 _NEGATED_FLAGS = {"cut"}
 
 
-def _candidate_paths() -> list[str]:
+# 高光脚本的两份实现：
+#   yolo   -> src/pingpong_highlight.py            (YOLO / RF-DETR / 默认链路)
+#   rtmdet -> src_rtmdet/pingpong_highlight_rtmdet.py  (RTMDet 960x544 专用阈值分支)
+_SCRIPTS = {
+    "yolo": ("src", "pingpong_highlight.py", "pingpong_highlight.py"),
+    "rtmdet": ("src_rtmdet", "pingpong_highlight_rtmdet.py",
+               "pingpong_highlight_rtmdet.py"),
+}
+_ENV_OVERRIDE = {"yolo": _ENV_PATH, "rtmdet": "PPH_HIGHLIGHT_SCRIPT_RTMDET"}
+
+
+def _candidate_paths(kind: str = "yolo") -> list[str]:
+    sub, name, flat = _SCRIPTS.get(kind, _SCRIPTS["yolo"])
     here = os.path.dirname(os.path.abspath(__file__))
     # webui/app -> 项目根
     root = os.path.abspath(os.path.join(here, "..", ".."))
-    cands = [os.environ.get(_ENV_PATH, "")]
+    cands = [os.environ.get(_ENV_OVERRIDE.get(kind, _ENV_PATH), "")]
     try:
-        from paths import resource  # 打包后由 PyInstaller 资源目录提供
-        cands.append(resource("src", "pingpong_highlight.py"))
-        cands.append(resource("pingpong_highlight.py"))
+        from paths import resource  # 打包版/非打包版都能解析资源目录
+        cands.append(resource(sub, name))
+        cands.append(resource(flat))
     except Exception:
         pass
-    cands.append(os.path.join(root, "src", "pingpong_highlight.py"))
+    cands.append(os.path.join(root, sub, name))
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        cands.insert(0, os.path.join(meipass, "pingpong_highlight.py"))
-        cands.insert(0, os.path.join(meipass, "src", "pingpong_highlight.py"))
-    cands.insert(0, os.path.join(here, "pingpong_highlight.py"))
-    return [c for c in cands if c and os.path.exists(c)]
+        cands.insert(0, os.path.join(meipass, flat))
+        cands.insert(0, os.path.join(meipass, sub, name))
+    cands.insert(0, os.path.join(here, name))
+    # 明文优先；打包后只有 .enc，也认
+    return [c for c in cands if c and (os.path.exists(c) or os.path.exists(c + ".enc"))]
 
 
-def find_script() -> str:
-    cands = _candidate_paths()
+def find_script(kind: str = "yolo") -> str:
+    """返回要执行的高光脚本路径（kind='yolo' | 'rtmdet'）。"""
+    cands = _candidate_paths(kind)
     if not cands:
+        name = _SCRIPTS.get(kind, _SCRIPTS["yolo"])[1]
         raise FileNotFoundError(
-            "找不到 pingpong_highlight.py；可用环境变量 "
-            f"{_ENV_PATH} 指定路径")
+            f"找不到 {name}（kind={kind}）；打包时需把它放进 src/ 或 src_rtmdet/")
     return cands[0]
 
 
-_MODULE = None
-
-
-def _load_module():
-    global _MODULE
-    if _MODULE is not None:
-        return _MODULE
-    path = find_script()
-    spec = importlib.util.spec_from_file_location("_pp_highlight", path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"无法加载脚本: {path}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)      # 顶层只定义函数/常量，main 在 __main__ 保护下
-    _MODULE = mod
-    return mod
+def _load_module(path: str | None = None, kind: str = "yolo"):
+    """加载高光脚本（明文 .py 或加密 .py.enc，按路径缓存）。"""
+    import asset_io
+    return asset_io.load_module(path or find_script(kind))
 
 
 class _LineWriter(io.TextIOBase):
-    """把脚本的 stdout（含 \\r 刷新的进度行）切成整行回调出去。"""
+    """把脚本 stdout（含 \r 刷新的进度行）按行切出来回调上去。"""
 
     def __init__(self, cb):
         super().__init__()
@@ -143,8 +146,8 @@ class _LineWriter(io.TextIOBase):
             positions = [p for p in (self._buf.find("\n"), self._buf.find("\r")) if p >= 0]
             if not positions:
                 break
-            i = min(positions)
-            line, self._buf = self._buf[:i], self._buf[i + 1:]
+            j = min(positions)
+            line, self._buf = self._buf[:j], self._buf[j + 1:]
             line = line.strip()
             if line:
                 self._cb(line)
@@ -156,7 +159,8 @@ class _LineWriter(io.TextIOBase):
             self._buf = ""
 
 
-def build_argv(video: str, jsonl: str, output: str, params: dict | None = None) -> list[str]:
+def build_argv(video: str, jsonl: str, output: str,
+               params: dict | None = None) -> list[str]:
     argv = ["pingpong_highlight.py",
             "--video", os.path.abspath(video),
             "--raw-detections", os.path.abspath(jsonl),
@@ -175,9 +179,10 @@ def build_argv(video: str, jsonl: str, output: str, params: dict | None = None) 
     return argv
 
 
+
 def run_highlight(video: str, jsonl: str, output: str,
                   params: dict | None = None,
-                  log=None) -> dict:
+                  log=None, script_kind: str = "yolo") -> dict:
     """调用源脚本完成高光剪辑。返回 {ok, returncode, output, duration_sec}。"""
     log = log or (lambda _m: None)
     os.makedirs(os.path.dirname(os.path.abspath(output)) or ".", exist_ok=True)
@@ -185,7 +190,11 @@ def run_highlight(video: str, jsonl: str, output: str,
     argv = build_argv(video, jsonl, output, params)
     log("高光剪辑: " + " ".join(argv))
 
-    mod = _load_module()
+    script_path = find_script(script_kind)
+    argv[0] = os.path.basename(script_path)[: -len(".enc")] \
+        if script_path.endswith(".enc") else os.path.basename(script_path)
+    log(f"高光脚本: {os.path.basename(script_path)} (kind={script_kind})")
+    mod = _load_module(script_path, script_kind)
     old_argv, old_stdout, old_stderr = sys.argv, sys.stdout, sys.stderr
     writer = _LineWriter(log)
     t0 = time.perf_counter()

@@ -9,6 +9,7 @@
 | 文件 | 作用 |
 |---|---|
 | `onnx_engine.py` | 模型加载 + letterbox 预处理 + NMS + mask→polygon + 记录组装 |
+| `rtmdet_engine.py` | RTMDet-Ins（`rd_tiny_fp16.onnx`，960×544）适配层：直接复用 `src_rtmdet/inference_video_rtmdet.py` 的前向/解码，接口与 `OnnxDetector` 对齐 |
 | `inference_job.py` | 推理主流程（VFR→CFR、三段流水线、进度/日志回调、取消检查） |
 | `run_video.py` | 推理命令行（薄壳，实现在 `inference_job`） |
 | `video_utils.py` | VFR 检测 / CFR 转换（与 `src/inference_video.py` 逐行对齐） |
@@ -22,6 +23,7 @@
 | `../run_server.py` | 启动器：本地起服务 + 打开浏览器（`TTComet.exe` 的入口） |
 | `../models/m960n_fp16_nonms.onnx` | 高精度档（fp16、稠密输出、batch=1，45.2 MB） |
 | `../models/s960n_fp16_nonms.onnx` | 低精度档（同上格式，20.1 MB） |
+| `../models/rd_tiny_fp16.onnx` | RTMDet-Ins tiny 960×544 fp16（球 mAP50 0.864 / 六类 0.813；非 YOLO 头） |
 | `../models/n960n_fp16_nonms.onnx` | 最低精度/高速档（同上格式，5.5 MB） |
 
 ## 启动 WebUI

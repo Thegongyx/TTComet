@@ -400,6 +400,12 @@ class WeightedRTMDetInsSepBNHead(RTMDetInsSepBNHead):
             if mask_class_ids is not None and len(mask_class_ids) > 0
             else None
         )
+        # 推理快速路径（默认关，训练/验证行为完全不变）：
+        #   True 时 results.masks 只包含 mask 类别的行，并额外给出 results.masks_indices，
+        #   避免为每个检测框都分配一张 (H, W) 全分辨率空掩码。
+        #   1080p 下 N≈80 时每帧可省掉约 160 MB 的 bool 张量分配（仅逐帧推理脚本使用）。
+        #   置 True 后必须用 masks_indices 做 det 索引 → mask 行 的映射。
+        self.masks_only_for_mask_classes = False
         self._last_featmap_sizes: Optional[List[Tuple[int, int]]] = None
         super().__init__(*args, **kwargs)
 
@@ -1077,13 +1083,36 @@ class WeightedRTMDetInsSepBNHead(RTMDetInsSepBNHead):
                         align_corners=False,
                     )[..., :ori_h, :ori_w]
                 sub_masks = sub_logits.sigmoid().squeeze(0) > cfg.mask_thr_binary
-                full_masks = torch.zeros(
-                    size=(len(results), sub_masks.shape[-2], sub_masks.shape[-1]),
-                    dtype=torch.bool,
-                    device=results.bboxes.device,
-                )
-                full_masks[need_mask] = sub_masks
-                results.masks = full_masks
+                if getattr(self, "masks_only_for_mask_classes", False):
+                    # 推理快速路径：只算 mask 类别的行，放进 metainfo（不能写 results.masks，
+                    # 因为 InstanceData 的所有 data_field 长度必须等于框数）：
+                    #   results.metainfo["masks_compact"] : (n_need, H, W)
+                    #   results.metainfo["masks_need"]    : (N,) bool，哪些框有掩码
+                    # 注意这里**不做 nonzero**：nonzero 会让 GPU 同步（1080p 下 ~4ms/次），
+                    # 索引映射交给消费者在它自己的 .cpu() 同步点顺手算。
+                    results.set_metainfo({
+                        "masks_compact": sub_masks,
+                        "masks_need": need_mask,
+                    })
+                else:
+                    full_masks = torch.zeros(
+                        size=(len(results), sub_masks.shape[-2], sub_masks.shape[-1]),
+                        dtype=torch.bool,
+                        device=results.bboxes.device,
+                    )
+                    full_masks[need_mask] = sub_masks
+                    results.masks = full_masks
+            elif getattr(self, "masks_only_for_mask_classes", False):
+                results.set_metainfo({
+                    "masks_compact": torch.zeros(
+                        size=(0, out_h, out_w),
+                        dtype=torch.bool,
+                        device=results.bboxes.device,
+                    ),
+                    "masks_need": torch.zeros(
+                        (len(results),), dtype=torch.bool, device=results.bboxes.device
+                    ),
+                })
             else:
                 results.masks = torch.zeros(
                     size=(len(results), out_h, out_w),

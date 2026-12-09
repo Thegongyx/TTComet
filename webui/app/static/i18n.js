@@ -193,6 +193,8 @@
       'model.m960.note': '识别更准，速度较慢（推荐正式成片）',
       'model.s960.note': '速度快约 2.8 倍，识别略粗（适合快速预览）',
       'model.n960.note': '速度最快（端到端约 52 fps），识别最粗（适合先快速看效果）',
+      'model.rd960': 'RTMDet 960×544',
+      'model.rd960.note': 'RTMDet-Ins 微调（球 mAP50 0.864 / 六类 0.813）；球候选阈值 0.47、球台 0.71',
       'model.loading': '加载中…',
 
       // options
@@ -581,6 +583,8 @@
       'model.m960.note': 'More accurate, slower (recommended for final output)',
       'model.s960.note': 'About 2.8× faster, slightly less accurate (good for previews)',
       'model.n960.note': 'Fastest (about 52 fps end-to-end), roughest detections (good for a quick look)',
+      'model.rd960': 'RTMDet 960x544',
+      'model.rd960.note': 'RTMDet-Ins fine-tune (ball mAP50 0.864 / 6-class 0.813); ball conf 0.47, table 0.71',
       'model.loading': 'Loading…',
 
       'opt.encoder.auto': 'Auto (prefer AMD AMF hardware)',

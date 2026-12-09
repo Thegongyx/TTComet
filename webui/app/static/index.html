@@ -668,7 +668,7 @@ function setFxSetValue(rec, val) {
 
 const PARAM_GROUPS = [
   { key: "model", items: [
-      { key: "model", type: "select", def: "s960", options: ["m960", "s960", "n960"], optKey: "model." },
+      { key: "model", type: "select", def: "s960", options: ["m960", "s960", "n960", "rd960"], optKey: "model." },
   ]},
   { key: "output", items: [
       { key: "cut", type: "checkbox", def: true, wide: true },
@@ -749,6 +749,25 @@ const PARAM_GROUPS = [
 ];
 
 const paramInputs = {};   // key -> { el, wrap, def, type, disabled, onlyWhenCut, disabledWhenPrependOff, ... }
+let MODEL_DEFAULTS = {};  // 模型 id -> { 参数名: 默认值 }（来自 /api/models，rd960 走 RTMDet 口径）
+
+/** 选中某个模型时，把它的默认阈值填进参数表（force=true 时覆盖当前值） */
+function applyModelDefaults(mid, force) {
+  const d = MODEL_DEFAULTS[mid];
+  if (!d) return;
+  for (const [k, v] of Object.entries(d)) {
+    const r = paramInputs[k];
+    if (!r || r.type === 'fx_set') continue;
+    const oldDef = r.def;
+    const newDef = (v === null || v === undefined) ? '' : v;
+    r.def = newDef;
+    const cur = (r.type === 'checkbox') ? r.el.checked : r.el.value;
+    if (force || cur === '' || String(cur) === String(oldDef ?? '')) {
+      if (r.type === 'checkbox') r.el.checked = !!newDef;
+      else r.el.value = (newDef === '') ? '' : String(newDef);
+    }
+  }
+}
 const groupRefs = [];     // { el, refs, onlyWhenCut }
 
 /** 仅当当前语言字典里存在该 key 时才返回文案（用于可选的上/下调说明） */
@@ -1252,8 +1271,19 @@ async function loadModels(silent) {
       o.textContent = T(`model.${m.id}`);       // 名称走 i18n，不用后端中文
       rec.el.appendChild(o);
     }
+    MODEL_DEFAULTS = {};
+    for (const m of (d.models || [])) MODEL_DEFAULTS[m.id] = m.defaults || {};
     rec.el.value = keep;
     rec.def = d.default;
+    if (!rec._defaultsBound) {
+      rec._defaultsBound = true;
+      rec.el.addEventListener('change', () => {
+        applyModelDefaults(rec.el.value, true);
+        refreshAvailability();
+        updateChangeHint();
+      });
+    }
+    applyModelDefaults(rec.el.value, true);
     const wrap = rec.el.closest('.pitem');
     const noteEl = wrap && wrap.querySelector('.tips .note');
     if (noteEl) {

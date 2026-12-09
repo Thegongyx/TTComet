@@ -18,6 +18,7 @@ PyInstaller 打包配置（onedir）
   - ffmpeg / ffprobe 默认不内置；设置环境变量 PPT_BUNDLE_FFMPEG=1 可从 PATH 复制进包。
 """
 
+import glob
 import os
 import shutil
 import sys
@@ -31,10 +32,17 @@ APP = os.path.join(WEBUI, "app")
 # ---------------------------------------------------------------- 资源
 datas = [
     (os.path.join(APP, "static"), "webui/app/static"),
-    (os.path.join(WEBUI, "models"), "webui/models"),
-    (os.path.join(ROOT, "src", "pingpong_highlight.py"), "src"),
-    (os.path.join(ROOT, "src", "remove_watermark.py"), "src"),
-    (os.path.join(ROOT, "src", "remove_narration.py"), "src"),
+    # 只打包加密资产（明文 .onnx/.py 不进 dist）；由 packaging/protect_assets.py 生成
+    *[(p, "webui/models") for p in glob.glob(os.path.join(WEBUI, "models", "*.onnx.enc"))],
+    *[(p, "src") for p in (
+        os.path.join(ROOT, "src", "pingpong_highlight.py.enc"),
+        os.path.join(ROOT, "src", "remove_watermark.py.enc"),
+        os.path.join(ROOT, "src", "remove_narration.py.enc"),
+    )],
+    *[(p, "src_rtmdet") for p in (
+        os.path.join(ROOT, "src_rtmdet", "inference_video_rtmdet.py.enc"),
+        os.path.join(ROOT, "src_rtmdet", "pingpong_highlight_rtmdet.py.enc"),
+    )],
 ]
 
 # ---------------------------------------------------------------- ffmpeg（可选内置）
@@ -72,6 +80,8 @@ hiddenimports = [
     "PIL.Image",
     "PIL.ImageDraw",
     "onnxruntime",
+    "cryptography",
+    "cryptography.hazmat.primitives.ciphers.aead",
     "onnxruntime.capi",
     "onnxruntime.capi._pybind_state",
     # 后处理：AI 去人声（ONNX，无需 torch）

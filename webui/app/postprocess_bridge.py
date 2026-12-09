@@ -50,7 +50,7 @@ def _candidate_paths(script_name: str, env_var: str) -> list[str]:
         cands.insert(0, os.path.join(meipass, script_name))
         cands.insert(0, os.path.join(meipass, "src", script_name))
     cands.insert(0, os.path.join(here, script_name))
-    return [c for c in cands if c and os.path.exists(c)]
+    return [c for c in cands if c and (os.path.exists(c) or os.path.exists(c + ".enc"))]
 
 
 def find_script(script_name: str, env_var: str) -> str:
@@ -64,17 +64,9 @@ _LOADED: dict[str, object] = {}
 
 
 def _load_module(script_name: str, env_var: str):
-    if script_name in _LOADED:
-        return _LOADED[script_name]
-    path = find_script(script_name, env_var)
-    mod_name = "_pp_" + os.path.splitext(script_name)[0]
-    spec = importlib.util.spec_from_file_location(mod_name, path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"无法加载脚本: {path}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)        # 顶层只定义函数/常量，main 在 __main__ 保护下
-    _LOADED[script_name] = mod
-    return mod
+    """加载后处理脚本（明文 .py 或加密 .py.enc）。"""
+    import asset_io
+    return asset_io.load_module(find_script(script_name, env_var))
 
 
 class _LineWriter(io.TextIOBase):
