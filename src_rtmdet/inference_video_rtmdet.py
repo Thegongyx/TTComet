@@ -215,22 +215,22 @@ def find_video_files(directory):
 # ==================== 类别配置（与 inference_video.py 保持一致） ====================
 # 这里的 "conf" 是**置信度下限**，规则（2026-12）: 不得高于 EVAL_REPORT 的
 #   「该类别最佳 F1 阈值 − 0.05」
-#   来源 runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300/EVAL_REPORT.md §3/§6
-#     球 0.52→0.47 | 其他球 0.22→0.17 | 球员 0.40→0.35
-#     球拍 0.46→0.41 | 球桌 0.76→0.71 | 球网 0.60→0.55
+#   来源 runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300_all22_v2/EVAL_REPORT.md §3/§6
+#     球 0.48→0.43 | 其他球 0.16→0.11 | 球员 0.54→0.49
+#     球拍 0.42→0.37 | 球桌 0.66→0.61 | 球网 0.50→0.45
 # 球/球拍/球桌/球网 现在都严格低于下限（0.10/0.30/0.30/0.30，有意为之：推理日志要
-# 留候选给高光的轨迹关联）；只有 其他球(原 0.40) / 球员(原 0.40) 超过下限，已下调。
+# 留候选给高光的轨迹关联）；其他球 / 球员 按新下限取值（0.11 / 0.49）。
 CLASS_CONFIG_TEMPLATE = {
     "pingpangball": {
         "color": (0, 255, 0), "conf": 0.25,
         "aliases": ["pingpangball", "pingpongball", "ppball", "乒乓球"]
     },
     "otherball": {
-        "color": (0, 140, 255), "conf": 0.17,
+        "color": (0, 140, 255), "conf": 0.11,
         "aliases": ["otherball", "其他比赛球"]
     },
     "player": {
-        "color": (0, 140, 255), "conf": 0.35,
+        "color": (0, 140, 255), "conf": 0.49,
         "aliases": ["player", "players", "球员"]
     },
     "racket": {

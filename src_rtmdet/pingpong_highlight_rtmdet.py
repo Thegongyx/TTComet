@@ -187,12 +187,12 @@ import cv2
 # ==================== 检测置信度口径（RTMDet-960x544）====================
 # 来源: runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300/EVAL_REPORT.md §3/§6
 # 规则: 一律 == 该类别"最佳 F1 阈值 - 0.05"
-OTHER_CONF = 0.17    # 其他比赛球  最佳 0.22
-PLAYER_CONF = 0.35   # 球员        最佳 0.40
-RACKET_CONF = 0.41   # 球拍        最佳 0.46
-BALL_CONF = 0.47     # 乒乓球      最佳 0.52
-NET_CONF = 0.55      # 球网        最佳 0.60
-TABLE_CONF = 0.71    # 球桌        最佳 0.76
+OTHER_CONF = 0.11    # 其他比赛球  最佳 0.16
+PLAYER_CONF = 0.49   # 球员        最佳 0.54
+RACKET_CONF = 0.37   # 球拍        最佳 0.42
+BALL_CONF = 0.43     # 乒乓球      最佳 0.48
+NET_CONF = 0.45      # 球网        最佳 0.50
+TABLE_CONF = 0.61    # 球桌        最佳 0.66
 
 # ---- 可选依赖 ----
 try:

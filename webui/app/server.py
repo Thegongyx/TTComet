@@ -83,8 +83,8 @@ MODEL_CATALOG = [
     ("m960", "高精度", "m960n_fp16_nonms.onnx", "识别最准，速度较慢，推荐正式出片", "yolo"),
     ("s960", "低精度", "s960n_fp16_nonms.onnx", "速度快约 2.8 倍，识别略粗，适合快速预览", "yolo"),
     ("n960", "超轻量（最快）", "n960n_fp16_nonms.onnx", "速度最快，识别最粗，适合先快速看效果", "yolo"),
-    ("rd960", "RTMDet 960×544", "rd_tiny_fp16.onnx",
-     "RTMDet-Ins 微调权重（球 mAP50 0.864 / 六类 0.813），非 YOLO 头，阈值按 RTMDet 口径", "rtmdet"),
+    ("rd960", "RTMDet 960×544", "rd_tiny_fp16_v2.onnx",
+     "RTMDet-Ins 微调权重（球 mAP50 0.835 / 六类 0.779），非 YOLO 头，阈值按 RTMDet 口径", "rtmdet"),
 ]
 
 # 每个模型位的默认阈值（UI 选中该模型时自动填；空=沿用引擎/脚本默认）
@@ -92,9 +92,9 @@ MODEL_CATALOG = [
 MODEL_DEFAULTS: dict[str, dict] = {
     "rd960": {
         "conf_ball": 0.10,      # 推理日志留候选（与 inference_video_rtmdet.py 默认一致）
-        "conf_player": 0.35,    # 最佳 0.40 − 0.05
-        "ball_conf": 0.47,      # = pingpong_highlight_rtmdet.BALL_CONF（最佳 0.52 − 0.05）
-        "table_conf": 0.71,     # = TABLE_CONF（最佳 0.76 − 0.05）
+        "conf_player": 0.49,    # 最佳 0.54 − 0.05
+        "ball_conf": 0.43,      # = pingpong_highlight_rtmdet.BALL_CONF（最佳 0.48 − 0.05）
+        "table_conf": 0.61,     # = TABLE_CONF（最佳 0.66 − 0.05）
     },
 }
 
@@ -133,7 +133,7 @@ MODELS, MODEL_META, DEFAULT_MODEL = _resolve_models()
 MODEL_KINDS = {m["id"]: m.get("kind", "yolo") for m in MODEL_META}
 MODEL_DEFAULT_PARAMS = {m["id"]: (m.get("defaults") or {}) for m in MODEL_META}
 
-APP_VERSION = "0.4.4"
+APP_VERSION = "0.4.5"
 PROJECT_URL = "https://github.com/Thegongyx/TTComet"
 SUPPORT_URL = "https://ifdian.net/a/TTComet"
 

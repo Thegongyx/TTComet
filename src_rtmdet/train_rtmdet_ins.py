@@ -154,6 +154,17 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help=f"预训练权重路径（默认按 --size 自动下载至 {_PROJECT_ROOT / 'models'}）",
     )
+    ap.add_argument(
+        "--load-from",
+        dest="load_from",
+        type=str,
+        default=None,
+        help=(
+            "热启动：直接按 state_dict 加载已训练权重并跳过 P2 迁移映射。"
+            "适合用本脚本自己训练出的 P2-Box/P3-Mask checkpoint 继续微调；"
+            "官方 3 层 COCO 权重请用 --pretrained。与 --resume 互斥。"
+        ),
+    )
     ap.add_argument("--name", type=str, default="rtmdet_ins_s_v1", help="实验名称")
     ap.add_argument(
         "--output",
@@ -920,6 +931,10 @@ def run_dry_smoke_test(runner: Runner) -> None:
 def main() -> None:
     args = parse_args()
 
+    if args.resume and args.load_from:
+        print("❌ --resume 与 --load-from 互斥：断点续训请用 --resume，热启动请用 --load-from")
+        _exit(1)
+
     data_yaml = Path(args.data).expanduser().resolve()
     if not data_yaml.is_file():
         print(f"❌ 找不到 data.yaml: {data_yaml}")
@@ -982,6 +997,15 @@ def main() -> None:
             _TMP_DIR / ckpt_name,
             decoupled_mask=args.decoupled_mask,
         )
+
+    # 2b. --load-from：直接用用户自己的 checkpoint 热启动（跳过上面的 P2 迁移映射）
+    if args.load_from:
+        lf = Path(args.load_from).expanduser()
+        if not lf.is_file():
+            print(f"❌ --load-from 指定的权重不存在: {lf}")
+            _exit(1)
+        pretrained_path = lf
+        print(f"🔥 [--load-from] 直接热启动（跳过 P2 迁移映射）: {pretrained_path}")
 
     # 3. 构建配置与 Runner
     cfg = build_rtmdet_ins_s_config(

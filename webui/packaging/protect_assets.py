@@ -36,7 +36,7 @@ _MASK = 0x5A
 MODELS = [
     os.path.join(WEBUI, "models", n)
     for n in ("m960n_fp16_nonms.onnx", "s960n_fp16_nonms.onnx",
-              "n960n_fp16_nonms.onnx", "rd_tiny_fp16.onnx")
+              "n960n_fp16_nonms.onnx", "rd_tiny_fp16_v2.onnx")
 ]
 SCRIPTS = [
     os.path.join(ROOT, "src", "pingpong_highlight.py"),

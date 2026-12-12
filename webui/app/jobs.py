@@ -620,7 +620,7 @@ class JobManager:
                       if k not in ("model", "output_dir", "conf_ball", "iou",
                                    "conf_player", "conf_racket",
                                    "conf_table", "conf_net")}
-            # 该模型位的默认高光阈值兜底（rd960 = RTMDet 口径 0.47 / 0.71）；
+            # 该模型位的默认高光阈值兜底（rd960 = RTMDet 口径 0.43 / 0.61）；
             # UI 显式填了就以 UI 为准
             _md = self.model_defaults.get(model_id, {})
             for _k in ("ball_conf", "table_conf"):
