@@ -225,32 +225,32 @@ ALL_FX_KEYS = LEGACY_FX_KEYS + NEW_FX_KEYS
 MAIN_DEFAULT_FX_KEYS = ("trail", "dust", "mini_table", "score", "mini_radar", "rally_counter")
 MAIN_DEFAULT_FX_CSV = ",".join(MAIN_DEFAULT_FX_KEYS)
 
-# HUD 配色（BGR）：深海军蓝面板 + 低饱和青绿球台 + 暖金/冷青点缀
-# 目标是和 WebUI 的深色玻璃拟态一致，避免高饱和荧光色
+# HUD 配色（BGR）：现代赛事战术玻璃卡（与移动端 fx_core.cpp 1:1 对齐）
 _HUD = {
-    "panel_bg": (38, 26, 18),        # #121A26
-    "panel_border": (136, 112, 90),  # #5A7088
-    "table": (69, 74, 46),           # #2E4A45
-    "apron": (50, 38, 30),           # #1E2632
-    "line": (242, 238, 232),         # #E8EEF2
-    "line_soft": (214, 192, 166),    # #A6C0D6
-    "net": (232, 216, 159),          # #9FD8E8
-    "label": (184, 170, 154),        # #9AAAB8
-    "header": (240, 230, 220),       # #DCE6F0
-    "score_far": (121, 200, 242),    # #F2C879 暖金
-    "score_near": (232, 211, 127),   # #7FD3E8 冷青
-    "player0": (90, 180, 232),       # #E8B45A 暖金
-    "player1": (214, 199, 95),       # #5FC7D6 冷青
-    "landing_line": (239, 227, 143), # #8FE3EF
-    "landing_old": (196, 184, 127),  # #7FB8C4
-    "landing_new": (242, 232, 174),  # #AEE8F2
-    "speed": (250, 244, 216),        # #D8F4FA
-    "badge_bg": (40, 28, 20),        # #141C28
-    "badge_border": (120, 100, 80),  # #506478
-    "badge_gold": (121, 200, 242),   # #F2C879
-    "badge_aqua": (232, 211, 127),   # #7FD3E8
-    "badge_label": (200, 185, 170),  # #AAB9C8
-    "badge_peak": (222, 205, 188),   # #BCCDDE
+    "card_bg": (36, 22, 14),             # #0E1624, alpha 0.78
+    "card_bg_top": (54, 34, 21),         # #152236, alpha 0.82
+    "card_border": (184, 153, 122),      # #7A99B8, alpha 0.28
+    "card_highlight": (255, 255, 255),   # #FFFFFF, alpha 0.15
+    "divider": (212, 180, 148),          # #94B4D4, alpha 0.18
+    "apron": (50, 33, 22),               # #162132, alpha 0.62
+    "table_top": (74, 75, 35),           # #234B4A, alpha 0.90
+    "table_bot": (59, 59, 27),           # #1B3B3B, alpha 0.90
+    "table_shadow": (17, 9, 5),          # #050911, alpha 0.42
+    "table_line": (247, 242, 235),       # #EBF2F7, alpha 0.92
+    "table_center": (224, 208, 184),     # #B8D0E0, alpha 0.42
+    "net_core": (245, 227, 79),          # #4FE3F5, alpha 0.95
+    "net_glow": (245, 227, 79),          # #4FE3F5, alpha 0.28
+    "net_post": (250, 246, 240),         # #F0F6FA, alpha 0.95
+    "far_accent": (105, 196, 245),       # #F5C469 暖金
+    "near_accent": (245, 227, 79),       # #4FE3F5 电光青
+    "text_main": (252, 248, 244),        # #F4F8FC
+    "text_muted": (192, 169, 148),       # #94A9C0
+    "text_shadow": (18, 10, 6),          # #060A12
+    "landing_line": (255, 235, 92),      # #5CEBFF
+    "landing_old": (219, 200, 86),       # #56C8DB
+    "landing_new_core": (255, 254, 247), # #F7FEFF
+    "dot_outline": (30, 18, 11),         # #0B121E
+    "slot_bg": (26, 16, 10),             # #0A101A, alpha 0.80
 }
 
 
@@ -846,19 +846,23 @@ def _fit_net_line_single(pts):
     bin_idx = np.clip(((t - t.min()) / span * n_bins).astype(int), 0, n_bins - 1)
     env = [pts[bin_idx == b][int(np.argmax(s[bin_idx == b]))]
            for b in range(n_bins) if (bin_idx == b).any()]
-    if len(env) < 3:
+    if len(env) < 2:
         return None
-    env = np.array(env, dtype=np.float64)
-    ecen = env.mean(axis=0)
-    try:
-        d = np.linalg.svd(env - ecen, full_matrices=False)[2][0]
-    except np.linalg.LinAlgError:
-        return None
-    if d[0] < 0:
-        d = -d
-    proj = (env - ecen) @ d
-    p1 = ecen + d * float(proj.min())
-    p2 = ecen + d * float(proj.max())
+    if len(env) == 2:
+        p1 = np.asarray(env[0], dtype=np.float64)
+        p2 = np.asarray(env[1], dtype=np.float64)
+    else:
+        env = np.array(env, dtype=np.float64)
+        ecen = env.mean(axis=0)
+        try:
+            d = np.linalg.svd(env - ecen, full_matrices=False)[2][0]
+        except np.linalg.LinAlgError:
+            return None
+        if d[0] < 0:
+            d = -d
+        proj = (env - ecen) @ d
+        p1 = ecen + d * float(proj.min())
+        p2 = ecen + d * float(proj.max())
     if float(np.linalg.norm(p2 - p1)) < 10.0:
         return None
     if p1[0] > p2[0]:
@@ -866,13 +870,187 @@ def _fit_net_line_single(pts):
     return (tuple(p1.tolist()), tuple(p2.tolist()))
 
 
-def _median_net_line(line_list):
-    if len(line_list) < 3:
+def _infer_end_pair_from_players(quad, sample_frames, img_hw, player_conf=PLAYER_CONF):
+    """无球网线时用附近球员相对球台的分布消歧长短边 (旋转不变)。"""
+    if quad is None or not sample_frames:
         return None
-    p1s = np.array([l[0] for l in line_list])
-    p2s = np.array([l[1] for l in line_list])
-    return (tuple(np.median(p1s, axis=0).tolist()),
-            tuple(np.median(p2s, axis=0).tolist()))
+    h, w = img_hw
+    q = np.asarray(quad, dtype=np.float32)
+    cen = q.mean(axis=0)
+    span = max(float(np.linalg.norm(q[(i + 1) % 4] - q[i])) for i in range(4))
+    if span < 10.0:
+        return None
+
+    p_pts = []
+    for fr in sample_frames:
+        for det in fr.get("detections", []):
+            if det.get("class") != "player" or float(det.get("confidence", 0.0)) < player_conf:
+                continue
+            b = det.get("bbox")
+            if not b or len(b) != 4:
+                continue
+            bx1, by1, bx2, by2 = float(b[0]), float(b[1]), float(b[2]), float(b[3])
+            bw, bh = bx2 - bx1, by2 - by1
+            if bh < h * 0.065 or bw < w * 0.018:
+                continue
+            wx = 0.5 * (bx1 + bx2)
+            wy = by2 - 0.46 * bh
+            if math.hypot(wx - float(cen[0]), wy - float(cen[1])) <= 2.2 * span:
+                p_pts.append((wx, wy))
+                if len(p_pts) >= 200:
+                    break
+        if len(p_pts) >= 200:
+            break
+    if not p_pts:
+        return None
+
+    dst_sq = np.array([[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]], dtype=np.float32)
+    pts_np = np.array([[[px, py]] for px, py in p_pts], dtype=np.float32)
+
+    def _score_pair(pair_idx):
+        i_far = int(pair_idx[0])
+        src_sq = np.array(
+            [q[i_far], q[(i_far + 1) % 4], q[(i_far + 2) % 4], q[(i_far + 3) % 4]],
+            dtype=np.float32,
+        )
+        try:
+            H_sq = cv2.getPerspectiveTransform(src_sq, dst_sq)
+        except Exception:
+            return 0.0, 0
+        denom_c = float(H_sq[2, 0] * cen[0] + H_sq[2, 1] * cen[1] + H_sq[2, 2])
+        fl, fr = src_sq[0].astype(np.float64), src_sq[1].astype(np.float64)
+        nr, nl = src_sq[2].astype(np.float64), src_sq[3].astype(np.float64)
+        far_mid = 0.5 * (fl + fr)
+        near_mid = 0.5 * (nl + nr)
+        long_v = near_mid - far_mid
+        t_len = float(np.linalg.norm(long_v)) + 1e-6
+        u_long = long_v / t_len
+
+        proj_pts = cv2.perspectiveTransform(pts_np, H_sq)[:, 0, :]
+        votes, used = 0.0, 0
+        for idx_pt, (px, py) in enumerate(p_pts):
+            pt = np.array([px, py], dtype=np.float64)
+            u_rel = float(np.dot(pt - far_mid, u_long)) / t_len
+            u_c = _clamp(u_rel, 0.0, 1.0)
+            l_pt = fl + u_c * (nl - fl)
+            r_pt = fr + u_c * (nr - fr)
+            ev = r_pt - l_pt
+            v_rel = float(np.dot(pt - l_pt, ev)) / (float(np.dot(ev, ev)) + 1e-6)
+            x_n = 2.0 * v_rel - 1.0
+            y_n = 2.0 * u_rel - 1.0
+            denom = float(H_sq[2, 0] * px + H_sq[2, 1] * py + H_sq[2, 2])
+            if denom * denom_c > 0.0 and abs(denom / (denom_c + 1e-9)) > 0.35:
+                xh, yh = float(proj_pts[idx_pt, 0]), float(proj_pts[idx_pt, 1])
+                if abs(xh) < 6.0 and abs(yh) < 6.0:
+                    x_n, y_n = xh, yh
+            if max(abs(x_n), abs(y_n)) > 5.0:
+                continue
+            votes += min(3.0, abs(y_n)) - min(3.0, abs(x_n))
+            used += 1
+        return votes, used
+
+    s02, n02 = _score_pair((0, 2))
+    s13, n13 = _score_pair((1, 3))
+    if n02 > 0 and n13 > 0 and abs(s02 - s13) > 0.1 * max(n02, n13):
+        return (0, 2) if s02 >= s13 else (1, 3)
+    return None
+
+
+def _net_pts_unit_dir(pts):
+    """从球网多边形点集提取 360° 旋转不变的单位主方向向量。"""
+    if pts is None or len(pts) < 2:
+        return None
+    arr = np.asarray(pts, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[1] < 2:
+        return None
+    arr = arr[:, :2]
+    X = arr - arr.mean(axis=0)
+    C = (X.T @ X) / max(1, len(X))
+    try:
+        evals, evecs = np.linalg.eigh(C)
+    except np.linalg.LinAlgError:
+        return None
+    lam1 = float(evals[1])
+    lam0 = max(float(evals[0]), 0.0)
+    if lam1 < 1e-6 or lam1 < 2.2 * max(lam0, 1e-9):
+        return None
+    u = evecs[:, 1]
+    nrm = float(np.linalg.norm(u))
+    if nrm < 1e-9:
+        return None
+    return (float(u[0] / nrm), float(u[1] / nrm))
+
+
+def _mean_unit_dir(dirs):
+    """对一组无向单位向量用 2×2 结构张量求旋转不变平均主轴。"""
+    if not dirs:
+        return None
+    arr = np.asarray(dirs, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[1] != 2:
+        return None
+    norms = np.linalg.norm(arr, axis=1)
+    valid = np.isfinite(norms) & (norms > 1e-6)
+    if not valid.any():
+        return None
+    uv = arr[valid] / norms[valid, None]
+    M = uv.T @ uv
+    try:
+        _, evecs = np.linalg.eigh(M)
+    except np.linalg.LinAlgError:
+        return None
+    u = evecs[:, 1]
+    nrm = float(np.linalg.norm(u))
+    if nrm < 1e-9:
+        return None
+    return (float(u[0] / nrm), float(u[1] / nrm))
+
+
+def _median_net_line(line_list):
+    """旋转不变的球网线时序聚合：结构张量定主轴 → 剔除异视角离群 → 对齐朝向取中位数。"""
+    pts1, pts2, uvs = [], [], []
+    for ln in line_list:
+        p1 = np.asarray(ln[0], dtype=np.float64)
+        p2 = np.asarray(ln[1], dtype=np.float64)
+        v = p2 - p1
+        L = float(np.linalg.norm(v))
+        if L < 10.0 or not np.isfinite(L):
+            continue
+        pts1.append(p1)
+        pts2.append(p2)
+        uvs.append(v / L)
+    if len(uvs) < 3:
+        return None
+    uv_arr = np.asarray(uvs, dtype=np.float64)
+    p1_arr = np.asarray(pts1, dtype=np.float64)
+    p2_arr = np.asarray(pts2, dtype=np.float64)
+    try:
+        _, evecs = np.linalg.eigh(uv_arr.T @ uv_arr)
+    except np.linalg.LinAlgError:
+        return None
+    u_ref = evecs[:, 1]
+    inliers = np.abs(uv_arr @ u_ref) >= 0.866
+    if int(inliers.sum()) >= 3:
+        uv_in = uv_arr[inliers]
+        p1_arr = p1_arr[inliers]
+        p2_arr = p2_arr[inliers]
+        try:
+            _, evecs2 = np.linalg.eigh(uv_in.T @ uv_in)
+            u_ref = evecs2[:, 1]
+        except np.linalg.LinAlgError:
+            pass
+    if u_ref[0] < -1e-6 or (abs(u_ref[0]) <= 1e-6 and u_ref[1] < 0):
+        u_ref = -u_ref
+    flip = np.sum((p2_arr - p1_arr) * u_ref[None, :], axis=1) < 0.0
+    if flip.any():
+        p1_aligned = np.where(flip[:, None], p2_arr, p1_arr)
+        p2_aligned = np.where(flip[:, None], p1_arr, p2_arr)
+    else:
+        p1_aligned, p2_aligned = p1_arr, p2_arr
+    m1 = np.median(p1_aligned, axis=0)
+    m2 = np.median(p2_aligned, axis=0)
+    if float(np.linalg.norm(m2 - m1)) < 10.0:
+        return None
+    return (tuple(m1.tolist()), tuple(m2.tolist()))
 
 
 # =====================================================================
@@ -1183,14 +1361,26 @@ def extract_table_geometry(frames, img_hw, debug=False, persp_blend=0.0,
     if debug:
         log(f"  检测中位数四角(调整前): {quad.tolist()}")
 
-    net_lines = []
-    for fr in sample_frames:
-        pts = _get_polygon_pts_single(fr, "net", conf_min=NET_CONF, img_hw=img_hw,
-                                       center_dist_max=center_dist_max)
-        if pts is not None and len(pts) >= 2:
-            line = _fit_net_line_single(pts)
-            if line is not None:
-                net_lines.append(line)
+    def _collect_net_lines(conf_thr):
+        lines = []
+        for fr in sample_frames:
+            pts = _get_polygon_pts_single(fr, "net", conf_min=conf_thr, img_hw=img_hw,
+                                           center_dist_max=center_dist_max)
+            if pts is not None and len(pts) >= 2:
+                line = _fit_net_line_single(pts)
+                if line is not None:
+                    lines.append(line)
+        return lines
+
+    net_lines = _collect_net_lines(NET_CONF)
+    min_net_coverage = max(3, int(len(table_quads) * 0.15))
+    if len(net_lines) < min_net_coverage:
+        net_lines_low = _collect_net_lines(0.25)
+        if len(net_lines_low) > len(net_lines):
+            if debug:
+                log(f"  ◆ 球网主阈值({NET_CONF:.2f})覆盖不足({len(net_lines)}/{len(table_quads)}), "
+                    f"降阈值(0.25)重采得 {len(net_lines_low)} 帧")
+            net_lines = net_lines_low
     net_line = _median_net_line(net_lines) if len(net_lines) >= 3 else None
 
     quad, was_rebuilt = validate_and_refine_quad(quad, table_pts_agg, net_line, img_hw, debug=debug)
@@ -1219,6 +1409,7 @@ def extract_table_geometry(frames, img_hw, debug=False, persp_blend=0.0,
             if rebuilt is not None:
                 quad, was_rebuilt = rebuilt, True
 
+    quad = order_quad(quad)
     edges = [(quad[i], quad[(i + 1) % 4]) for i in range(4)]
     if net_line is not None:
         nd = np.array([net_line[1][0] - net_line[0][0], net_line[1][1] - net_line[0][1]],
@@ -1234,14 +1425,17 @@ def extract_table_geometry(frames, img_hw, debug=False, persp_blend=0.0,
         par = abs(float(np.dot(ev_n, nd))) if nd is not None else 0.0
         edge_info.append((i, np.linalg.norm(ev), math.degrees(math.acos(min(1.0, par))), a, b))
 
-    def _pick_near_far(end_edge_list):
-        near_corner_idx = int(np.argmin([math.hypot(c[0], c[1] - h) for c in quad]))
-        near_corner = quad[near_corner_idx]
-        e0_a = np.array(end_edge_list[0][3])
-        e0_b = np.array(end_edge_list[0][4])
-        if (np.linalg.norm(near_corner - e0_a) < 2.0 or np.linalg.norm(near_corner - e0_b) < 2.0):
-            return end_edge_list[0][3], end_edge_list[0][4], end_edge_list[1][3], end_edge_list[1][4]
-        return end_edge_list[1][3], end_edge_list[1][4], end_edge_list[0][3], end_edge_list[0][4]
+    def _pick_near_far_idx(pair_edge_indices):
+        i0, i1 = int(pair_edge_indices[0]), int(pair_edge_indices[1])
+        m0 = 0.5 * (quad[i0] + quad[(i0 + 1) % 4])
+        m1 = 0.5 * (quad[i1] + quad[(i1 + 1) % 4])
+        span = float(np.linalg.norm(m1 - m0)) + 1e-6
+        dy = float(m0[1] - m1[1])
+        # 针孔透视深度规律: 端边中点 y 显著更大者离镜头更近 (NEAR);
+        # 纯正侧横向对称机位(|dy|/span <= 0.025, 约 <1.4°)两半台等距, 固定左侧(x 更小)为 NEAR
+        if abs(dy) > 0.025 * span:
+            return (i0, i1) if dy > 0.0 else (i1, i0)
+        return (i0, i1) if float(m0[0]) <= float(m1[0]) else (i1, i0)
 
     found_end_edges = False
     long_edge_idx = None          # 脚本判定的长边（网线穿过的两条边）索引, 仅用于 debug 输出
@@ -1251,7 +1445,7 @@ def extract_table_geometry(frames, img_hw, debug=False, persp_blend=0.0,
             found_end_edges = True
             long_edge_idx = inter_idx
             non_inter_idx = [i for i in range(4) if i not in inter_idx]
-            near_a, near_b, far_a, far_b = _pick_near_far([edge_info[i] for i in non_inter_idx])
+            _, far_edge_idx = _pick_near_far_idx(non_inter_idx)
         elif debug:
             log("  ⚠️ 球网仍与相邻边相交, 回退到角度法判定端边")
     if not found_end_edges:
@@ -1261,22 +1455,22 @@ def extract_table_geometry(frames, img_hw, debug=False, persp_blend=0.0,
             ang_13 = 0.5 * (edge_info[1][2] + edge_info[3][2])
             pair_idx = (0, 2) if ang_02 <= ang_13 else (1, 3)
         else:
-            len_02 = 0.5 * (edge_info[0][1] + edge_info[2][1])
-            len_13 = 0.5 * (edge_info[1][1] + edge_info[3][1])
-            pair_idx = (0, 2) if len_02 <= len_13 else (1, 3)
-        near_a, near_b, far_a, far_b = _pick_near_far([edge_info[pair_idx[0]], edge_info[pair_idx[1]]])
+            p_pair = _infer_end_pair_from_players(quad, sample_frames, img_hw, player_conf=PLAYER_CONF)
+            if p_pair is not None:
+                pair_idx = p_pair
+                if debug:
+                    log(f"  ◆ 无球网线, 依据球员站位先验判定端边对: {pair_idx}")
+            else:
+                len_02 = 0.5 * (edge_info[0][1] + edge_info[2][1])
+                len_13 = 0.5 * (edge_info[1][1] + edge_info[3][1])
+                pair_idx = (0, 2) if len_02 <= len_13 else (1, 3)
+        _, far_edge_idx = _pick_near_far_idx(pair_idx)
 
-    if far_a[0] > far_b[0]:
-        far_left, far_right = far_b, far_a
-    else:
-        far_left, far_right = far_a, far_b
-    if near_a[0] > near_b[0]:
-        near_left, near_right = near_b, near_a
-    else:
-        near_left, near_right = near_a, near_b
-    # 防止平视侧拍梯形球台因左右短边反向倾斜导致独立按 x 排序把两条长边扭成对角线沙漏(bowtie)
-    if _segments_intersect(far_left, near_left, far_right, near_right):
-        near_left, near_right = near_right, near_left
+    # 沿着 order_quad 保证的凸顺时针环拓扑循环移位赋值，360° 恒保手性、无沙漏无镜像
+    far_left = quad[far_edge_idx]
+    far_right = quad[(far_edge_idx + 1) % 4]
+    near_right = quad[(far_edge_idx + 2) % 4]
+    near_left = quad[(far_edge_idx + 3) % 4]
 
     if persp_blend > 0:
         near_width = float(near_right[0] - near_left[0])
@@ -1396,7 +1590,7 @@ def _bbox_iou_xyxy(a, b):
     return inter / (area_a + area_b - inter)
 
 
-def _same_camera_table_view(ba, na, bb, nb, diag):
+def _same_camera_table_view(ba, na, bb, nb, diag, nda=None, ndb=None):
     """判定两个球台观测框是否来自同一固定机位 (含球员半遮挡桌面容错)。
 
     区分两类情况:
@@ -1404,6 +1598,11 @@ def _same_camera_table_view(ba, na, bb, nb, diag):
         或球网框中心与长度几乎不动 → 归为同一机位!
       - 导播切换机位/焦段: 四边整体位移缩放、长宽比/视角翻转、球网同步跳变 → 判为不同机位!
     """
+    # 旋转不变球网方向互斥: 球网主轴夹角超过 35° (|cos| < 0.819) 必为不同视角机位
+    if nda is not None and ndb is not None:
+        if abs(nda[0] * ndb[0] + nda[1] * ndb[1]) < 0.819:
+            return False
+
     iou = _bbox_iou_xyxy(ba, bb)
     if iou >= 0.62:
         return True
@@ -1466,37 +1665,54 @@ def detect_camera_timeline(frames, total_frames, img_hw, fps, args):
     disc_dist_max = disc_ratio * max(w, h) if disc_ratio else None
     cx_img, cy_img = w * 0.5, h * 0.5
 
-    # 1) 收集每帧所有候选球台框与最近中心球网框
+    # 1) 收集每帧所有候选球台框与最近中心球网框/方向向量
+    t_conf = float(getattr(args, "table_conf", TABLE_CONF) or TABLE_CONF)
+    min_net_span = min(w, h) * 0.04
     frame_tables = {}   # fidx -> [(dist_center, (x1,y1,x2,y2)), ...]
     frame_net = {}      # fidx -> (x1,y1,x2,y2)
+    frame_net_dir = {}  # fidx -> (ux, uy)
     for fr in frames:
         fidx = int(fr["frame"])
         t_list = []
         best_net, best_nd = None, 1e18
+        best_net_dir, best_nd_dir = None, 1e18
         for det in fr.get("detections", []):
-            conf = det.get("confidence", 0.0)
-            if conf < float(getattr(args, "table_conf", TABLE_CONF) or TABLE_CONF):
+            cls = det.get("class")
+            if cls not in ("table", "net"):
                 continue
+            conf = float(det.get("confidence", 0.0))
             b = det.get("bbox")
             if not b or len(b) != 4:
                 continue
             bx1, by1, bx2, by2 = float(b[0]), float(b[1]), float(b[2]), float(b[3])
-            if (bx2 - bx1) < w * 0.05 or (by2 - by1) < h * 0.02:
-                continue
+            bw_d, bh_d = bx2 - bx1, by2 - by1
             dc = math.hypot(0.5 * (bx1 + bx2) - cx_img, 0.5 * (by1 + by2) - cy_img)
-            cls = det.get("class")
             if cls == "table":
+                if conf < t_conf or bw_d < w * 0.05 or bh_d < h * 0.02:
+                    continue
                 if disc_dist_max is not None and dc > disc_dist_max:
                     continue
                 t_list.append((dc, (bx1, by1, bx2, by2)))
-            elif cls == "net" and dc < best_nd:
-                best_nd = dc
-                best_net = (bx1, by1, bx2, by2)
+            else:
+                if max(bw_d, bh_d) < min_net_span:
+                    continue
+                if conf >= t_conf and dc < best_nd:
+                    best_nd = dc
+                    best_net = (bx1, by1, bx2, by2)
+                if conf >= 0.25 and dc < best_nd_dir:
+                    nd_vec = _net_pts_unit_dir(det.get("polygon"))
+                    if nd_vec is None and max(bw_d, bh_d) >= 2.0 * max(1.0, min(bw_d, bh_d)):
+                        nd_vec = (1.0, 0.0) if bw_d >= bh_d else (0.0, 1.0)
+                    if nd_vec is not None:
+                        best_nd_dir = dc
+                        best_net_dir = nd_vec
         if t_list:
             t_list.sort(key=lambda x: x[0])
             frame_tables[fidx] = t_list
         if best_net is not None:
             frame_net[fidx] = best_net
+        if best_net_dir is not None:
+            frame_net_dir[fidx] = best_net_dir
 
     if not frame_tables:
         return {"is_multi": False}
@@ -1504,21 +1720,25 @@ def detect_camera_timeline(frames, total_frames, img_hw, fps, args):
     # 2) 对采样帧的主候选球台框做机位聚类
     sorted_t_frames = sorted(frame_tables.keys())
     sample_stride = max(1, len(sorted_t_frames) // 600)
-    clusters = []  # [{"boxes": [...], "nets": [...], "med_box": tuple, "med_net": tuple|None, "frames": set}]
+    clusters = []  # [{"boxes": [...], "nets": [...], "net_dirs": [...], "med_box": tuple, "med_net": tuple|None, "med_net_dir": tuple|None, "frames": set}]
     for fidx in sorted_t_frames[::sample_stride]:
         primary_box = frame_tables[fidx][0][1]
         net_box = frame_net.get(fidx)
+        net_dir = frame_net_dir.get(fidx)
         matched_ci = -1
         for ci, cl in enumerate(clusters):
-            if _same_camera_table_view(primary_box, net_box, cl["med_box"], cl["med_net"], diag):
+            if _same_camera_table_view(primary_box, net_box, cl["med_box"], cl["med_net"], diag,
+                                       nda=net_dir, ndb=cl["med_net_dir"]):
                 matched_ci = ci
                 break
         if matched_ci < 0:
             clusters.append({
                 "boxes": [primary_box],
                 "nets": [net_box] if net_box is not None else [],
+                "net_dirs": [net_dir] if net_dir is not None else [],
                 "med_box": primary_box,
                 "med_net": net_box,
+                "med_net_dir": net_dir,
                 "frames": {fidx},
             })
         else:
@@ -1526,11 +1746,15 @@ def detect_camera_timeline(frames, total_frames, img_hw, fps, args):
             cl["boxes"].append(primary_box)
             if net_box is not None:
                 cl["nets"].append(net_box)
+            if net_dir is not None:
+                cl["net_dirs"].append(net_dir)
             cl["frames"].add(fidx)
             if len(cl["boxes"]) <= 30 or len(cl["boxes"]) % 15 == 0:
                 cl["med_box"] = tuple(np.median(np.array(cl["boxes"], dtype=np.float64), axis=0).tolist())
                 if cl["nets"]:
                     cl["med_net"] = tuple(np.median(np.array(cl["nets"], dtype=np.float64), axis=0).tolist())
+                if cl["net_dirs"]:
+                    cl["med_net_dir"] = _mean_unit_dir(cl["net_dirs"])
 
     # 合并聚类收敛后彼此靠近的簇
     clusters.sort(key=lambda c: len(c["boxes"]), reverse=True)
@@ -1538,13 +1762,17 @@ def detect_camera_timeline(frames, total_frames, img_hw, fps, args):
     for cl in clusters:
         merged = False
         for mcl in merged_clusters:
-            if _same_camera_table_view(cl["med_box"], cl["med_net"], mcl["med_box"], mcl["med_net"], diag):
+            if _same_camera_table_view(cl["med_box"], cl["med_net"], mcl["med_box"], mcl["med_net"], diag,
+                                       nda=cl["med_net_dir"], ndb=mcl["med_net_dir"]):
                 mcl["boxes"].extend(cl["boxes"])
                 mcl["nets"].extend(cl["nets"])
+                mcl["net_dirs"].extend(cl["net_dirs"])
                 mcl["frames"] |= cl["frames"]
                 mcl["med_box"] = tuple(np.median(np.array(mcl["boxes"], dtype=np.float64), axis=0).tolist())
                 if mcl["nets"]:
                     mcl["med_net"] = tuple(np.median(np.array(mcl["nets"], dtype=np.float64), axis=0).tolist())
+                if mcl["net_dirs"]:
+                    mcl["med_net_dir"] = _mean_unit_dir(mcl["net_dirs"])
                 merged = True
                 break
         if not merged:
@@ -1582,10 +1810,12 @@ def detect_camera_timeline(frames, total_frames, img_hw, fps, args):
         if fidx >= n_total:
             continue
         net_b = frame_net.get(fidx)
+        net_d = frame_net_dir.get(fidx)
         # 优先匹配与该帧某个检测框同机位的最高频簇
         best_cid = -1
         for cid, cl in enumerate(non_coexist):
-            if any(_same_camera_table_view(b, net_b, cl["med_box"], cl["med_net"], diag) for _, b in t_list):
+            if any(_same_camera_table_view(b, net_b, cl["med_box"], cl["med_net"], diag,
+                                           nda=net_d, ndb=cl["med_net_dir"]) for _, b in t_list):
                 best_cid = cid
                 break
         raw_cam[fidx] = best_cid
@@ -1840,6 +2070,7 @@ def run_multi_camera_track_and_events(cam_timeline, ball_cands, fps, in_w, in_h,
 
         # 镜头内部计算逐帧球速 (杜绝跨镜头坐标差分, 并按机位比例尺归一化等效像素速度)
         sh_keys = sorted(sh_filled.keys())
+        sh_raw_px = {}
         for i in range(1, len(sh_keys)):
             f0, f1 = sh_keys[i - 1], sh_keys[i]
             df = f1 - f0
@@ -1847,15 +2078,28 @@ def run_multi_camera_track_and_events(cam_timeline, ball_cands, fps, in_w, in_h,
                 continue
             x0, y0, _ = sh_filled[f0]
             x1, y1, _ = sh_filled[f1]
-            raw_px_norm[f1] = (math.hypot(x1 - x0, y1 - y0) / (df / fps)) * scale_factor
-            if geo.get("homography") is not None:
-                t0 = img_to_table(geo, (x0, y0))
-                t1 = img_to_table(geo, (x1, y1))
-                if t0 and t1:
-                    d_mm = math.hypot(t1[0] - t0[0], t1[1] - t0[1])
-                    raw_kmh = (d_mm / 1000.0) / (df / fps) * 3.6
-                    if 0.0 < raw_kmh <= 165.0:
-                        kmh_by_frame[f1] = raw_kmh
+            sh_spd = math.hypot(x1 - x0, y1 - y0) / (df / fps)
+            sh_raw_px[f1] = sh_spd
+            raw_px_norm[f1] = sh_spd * scale_factor
+        sh_smoothed_px = {}
+        sh_win = max(1, int(fps * 0.08))
+        for i, f in enumerate(sh_keys):
+            acc = [sh_raw_px[sh_keys[j]]
+                   for j in range(max(0, i - sh_win), min(len(sh_keys), i + sh_win + 1))
+                   if sh_keys[j] in sh_raw_px]
+            if acc:
+                sh_smoothed_px[f] = sum(acc) / len(acc)
+        sh_arc_kmh = estimate_3d_arc_speeds(
+            sh_filled, sh_evs, geo, fps, in_w, in_h,
+            smoothed_px_s=sh_smoothed_px, debug=False)
+        sh_s_px_m = _estimate_table_px_per_m(geo, math.hypot(in_w, in_h))
+        for f in sh_keys:
+            if f in sh_arc_kmh:
+                kmh_by_frame[f] = sh_arc_kmh[f]
+            elif f in sh_smoothed_px and sh_s_px_m > 1.0:
+                v_fb = sh_smoothed_px[f] / sh_s_px_m * 3.6
+                if 3.0 <= v_fb <= 125.0:
+                    kmh_by_frame[f] = v_fb
 
     events_all.sort(key=lambda e: e["frame"])
 
@@ -3743,9 +3987,392 @@ def interpolate_track(main_track, fps, frame_w, frame_h, debug=False,
 
 
 # =====================================================================
-#  4b) 逐帧球速表
+#  4b) 3D 相机标定 + 物理弹道弧段测速 & 逐帧球速表
 # =====================================================================
-def compute_ball_speed_table(filled_track, table_geo, fps, frame_w, frame_h):
+def calibrate_camera_from_table(table_geo, frame_w, frame_h):
+    """由标准乒乓球台 4 角点 (Z=0) 反解 3D 相机投影矩阵 P = K[R|t]。"""
+    if table_geo is None or table_geo.get("far_left") is None:
+        return None
+    cache = table_geo.get("_cam_3d_cache")
+    if cache is not None and cache.get("size") == (int(frame_w), int(frame_h)):
+        return cache.get("cal")
+    if int(frame_w) <= 0 or int(frame_h) <= 0:
+        return None
+
+    obj = np.array([
+        [0.0, 0.0, 0.0],
+        [TABLE_WID_M, 0.0, 0.0],
+        [TABLE_WID_M, TABLE_LEN_M, 0.0],
+        [0.0, TABLE_LEN_M, 0.0],
+    ], dtype=np.float64)
+    img = np.array([
+        table_geo["far_left"],
+        table_geo["far_right"],
+        table_geo["near_right"],
+        table_geo["near_left"],
+    ], dtype=np.float64)
+    w, h = float(frame_w), float(frame_h)
+    cx, cy = w * 0.5, h * 0.5
+    diag = math.hypot(w, h)
+
+    net_mid = None
+    if table_geo.get("net_line") is not None:
+        nl = table_geo["net_line"]
+        net_mid = np.array([0.5 * (nl[0][0] + nl[1][0]),
+                            0.5 * (nl[0][1] + nl[1][1])], dtype=np.float64)
+
+    mid_0 = np.array([TABLE_WID_M * 0.5, TABLE_LEN_M * 0.5, 0.0], dtype=np.float64)
+    mid_z = np.array([TABLE_WID_M * 0.5, TABLE_LEN_M * 0.5, 0.5], dtype=np.float64)
+    obj_h = np.hstack([obj, np.ones((4, 1), dtype=np.float64)]).T
+
+    def _eval_f(f):
+        K = np.array([[f, 0.0, cx], [0.0, f, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+        try:
+            ok, rvecs, tvecs, _ = cv2.solvePnPGeneric(
+                obj, img, K, None, flags=cv2.SOLVEPNP_IPPE)
+        except cv2.error:
+            return None
+        if not ok or not rvecs:
+            return None
+        best_loc = None
+        for rv, tv in zip(rvecs, tvecs):
+            R, _ = cv2.Rodrigues(rv)
+            t = np.asarray(tv, dtype=np.float64).reshape(3)
+            p0 = K @ (R @ mid_0 + t)
+            if p0[2] <= 0.1:
+                continue
+            p0 = p0 / p0[2]
+            pz = K @ (R @ mid_z + t)
+            if pz[2] <= 0.1:
+                continue
+            pz = pz / pz[2]
+            R_use = R.copy()
+            # 统一 +Z 轴指向台面正上方 (图像 y 减小)
+            if pz[1] > p0[1]:
+                R_use[:, 2] = -R_use[:, 2]
+                pz = K @ (R_use @ mid_z + t)
+                if pz[2] <= 0.1:
+                    continue
+                pz = pz / pz[2]
+                if pz[1] > p0[1]:
+                    continue
+            cam_pos = -R_use.T @ t
+            if cam_pos[2] < 0.08 or not (1.2 < float(np.linalg.norm(cam_pos)) < 60.0):
+                continue
+            P = K @ np.hstack([R_use, t.reshape(3, 1)])
+            proj = (P @ obj_h).T
+            if (proj[:, 2] <= 0.1).any():
+                continue
+            proj_xy = proj[:, :2] / proj[:, 2:3]
+            reproj = float(np.sqrt(np.mean(np.sum((proj_xy - img) ** 2, axis=1))))
+            net_err = 0.0
+            if net_mid is not None:
+                pn = P @ np.array([TABLE_WID_M * 0.5, TABLE_LEN_M * 0.5, 0.0, 1.0], dtype=np.float64)
+                if pn[2] > 0.1:
+                    pn_xy = pn[:2] / pn[2]
+                    net_err = float(np.linalg.norm(pn_xy - net_mid))
+            f_prior = 1.5 * abs(math.log(f / (0.95 * w)))
+            loss = reproj + 0.05 * net_err + f_prior
+            if best_loc is None or loss < best_loc[0]:
+                best_loc = (loss, {
+                    "P": P, "K": K, "R": R_use, "t": t,
+                    "f": float(f), "reproj": reproj, "cam_pos": cam_pos,
+                })
+        return best_loc
+
+    best = None
+    for f in np.geomspace(0.55 * w, 2.5 * w, 35):
+        cand = _eval_f(float(f))
+        if cand is not None and (best is None or cand[0] < best[0]):
+            best = cand
+    if best is not None:
+        f0 = best[1]["f"]
+        for f in np.linspace(max(0.45 * w, 0.88 * f0), min(3.0 * w, 1.12 * f0), 11):
+            cand = _eval_f(float(f))
+            if cand is not None and cand[0] < best[0]:
+                best = cand
+
+    cal = None
+    if best is not None and best[1]["reproj"] <= max(18.0, diag * 0.012):
+        cal = best[1]
+    table_geo["_cam_3d_cache"] = {"size": (int(frame_w), int(frame_h)), "cal": cal}
+    return cal
+
+
+def _trim_to_single_arc(pts_fxyi, direction=-1, max_gap=4):
+    """从锚点沿指定方向截取纯净自由飞行单弧, 遇水平折返或另一弹跳谷底即截断。"""
+    if len(pts_fxyi) < 4:
+        return pts_fxyi
+    seq = list(reversed(pts_fxyi)) if direction == -1 else list(pts_fxyi)
+    kept = [seq[0]]
+    ref_vx = None
+    for i in range(1, len(seq)):
+        f_prev, x_prev, y_prev, _ = seq[i - 1]
+        f_cur, x_cur, y_cur, _ = seq[i]
+        df = abs(f_cur - f_prev)
+        if df <= 0 or df > max_gap:
+            break
+        vx = (x_cur - x_prev) / df
+        if len(kept) >= 3 and ref_vx is None:
+            dx_tot = seq[i][1] - seq[0][1]
+            if abs(dx_tot) > 12.0:
+                ref_vx = 1.0 if dx_tot > 0 else -1.0
+        if ref_vx is not None and vx * ref_vx < -3.0 and len(kept) >= 4:
+            break
+        if len(kept) >= 3:
+            dy_prev = seq[i - 1][2] - seq[i - 2][2]
+            dy_cur = y_cur - y_prev
+            if dy_prev > 2.0 and dy_cur < -2.0:
+                break
+        kept.append(seq[i])
+    if direction == -1:
+        kept.reverse()
+    return kept
+
+
+def _fit_3d_parabolic_arc(P, pts_fxyi, f_anchor, xy_anchor_m, fps, diag, s_px_m, g=9.81):
+    """以台面触点 (Xa, Ya, 0) 为锚点做 3D 重力抛物线最小二乘反演 (弧段平均速度口径)。"""
+    if len(pts_fxyi) < 4 or fps <= 0:
+        return None
+    dts = [(p[0] - f_anchor) / fps for p in pts_fxyi]
+    dur = max(dts) - min(dts)
+    if dur < 0.095:
+        return None
+    n_real = sum(1 for p in pts_fxyi if not p[3])
+    if n_real < 3:
+        return None
+    px_span = math.hypot(pts_fxyi[-1][1] - pts_fxyi[0][1],
+                         pts_fxyi[-1][2] - pts_fxyi[0][2])
+    if px_span < 16.0:
+        return None
+
+    Xa, Ya = float(xy_anchor_m[0]), float(xy_anchor_m[1])
+    p1, p2, p3 = P[0], P[1], P[2]
+    X_a = np.array([Xa, Ya, 0.0, 1.0], dtype=np.float64)
+    w_a = float(np.dot(p3, X_a))
+    if w_a <= 0.1:
+        return None
+
+    base_w = np.array([0.45 if p[3] else 1.0 for p in pts_fxyi], dtype=np.float64)
+    weights = base_w.copy()
+    w_depths = np.full(len(pts_fxyi), w_a, dtype=np.float64)
+
+    vx = vy = vz = 0.0
+    A = None
+    errs = None
+    for it in range(2):
+        A_rows, b_rows = [], []
+        for idx, ((_, u, v, _), dt) in enumerate(zip(pts_fxyi, dts)):
+            inv_d = 1.0 / max(0.1, float(w_depths[idx]))
+            sw = math.sqrt(max(1e-4, float(weights[idx]))) * inv_d
+            base = np.array([Xa, Ya, -0.5 * g * dt * dt, 1.0], dtype=np.float64)
+            c1 = p1 - float(u) * p3
+            c2 = p2 - float(v) * p3
+            A_rows.append(sw * dt * c1[:3])
+            b_rows.append(-sw * float(np.dot(c1, base)))
+            A_rows.append(sw * dt * c2[:3])
+            b_rows.append(-sw * float(np.dot(c2, base)))
+        A = np.asarray(A_rows, dtype=np.float64)
+        b = np.asarray(b_rows, dtype=np.float64)
+        try:
+            sol, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+        except Exception:
+            return None
+        vx, vy, vz = float(sol[0]), float(sol[1]), float(sol[2])
+        if not (math.isfinite(vx) and math.isfinite(vy) and math.isfinite(vz)):
+            return None
+        errs = []
+        new_depths = []
+        for (_, u, v, _), dt in zip(pts_fxyi, dts):
+            X = np.array([Xa + vx * dt, Ya + vy * dt,
+                          vz * dt - 0.5 * g * dt * dt, 1.0], dtype=np.float64)
+            pr = P @ X
+            if pr[2] <= 0.1:
+                return None
+            new_depths.append(float(pr[2]))
+            errs.append(math.hypot(float(pr[0] / pr[2]) - float(u),
+                                   float(pr[1] / pr[2]) - float(v)))
+        w_depths = np.asarray(new_depths, dtype=np.float64)
+        errs_arr = np.asarray(errs, dtype=np.float64)
+        if it == 0:
+            med_e = max(2.5, float(np.median(errs_arr)))
+            delta = 2.0 * med_e
+            huber = np.where(errs_arr <= delta, 1.0, delta / np.maximum(errs_arr, 1e-6))
+            weights = base_w * huber
+
+    real_errs = [e for e, p in zip(errs, pts_fxyi) if not p[3]]
+    rms = float(np.sqrt(np.mean(np.square(real_errs)))) if real_errs else float(np.sqrt(np.mean(np.square(errs))))
+    if rms > max(8.0, diag * 0.004):
+        return None
+
+    ATA = A.T @ A
+    try:
+        cov = np.linalg.inv(ATA)
+        sigma_v_mps = math.sqrt(max(0.0, float(np.trace(cov))))
+    except np.linalg.LinAlgError:
+        return None
+    if sigma_v_mps > 2.8:
+        return None
+
+    dt_other = min(dts) if abs(min(dts)) >= abs(max(dts)) else max(dts)
+    xo = Xa + vx * dt_other
+    yo = Ya + vy * dt_other
+    zo = vz * dt_other - 0.5 * g * dt_other * dt_other
+    z_max = max(vz * dt - 0.5 * g * dt * dt for dt in dts)
+    if not (-2.5 <= xo <= TABLE_WID_M + 2.5 and -3.8 <= yo <= TABLE_LEN_M + 3.8):
+        return None
+    if not (-0.08 <= zo <= 2.2 and -0.02 <= z_max <= 2.4):
+        return None
+
+    dt0, dt1 = min(dts), max(dts)
+    ts = np.linspace(dt0, dt1, 5)
+    v_avg = float(np.mean([math.sqrt(vx * vx + vy * vy + (vz - g * t) ** 2) for t in ts])) * 3.6
+    v_2d_kmh = (px_span / dur) / max(float(s_px_m), 1.0) * 3.6
+    if not (3.0 <= v_avg <= 145.0) or v_avg > max(35.0, 5.5 * v_2d_kmh):
+        return None
+    return {
+        "v_avg": v_avg,
+        "rms": rms,
+        "z_max": z_max,
+        "start_f": int(pts_fxyi[0][0]),
+        "end_f": int(pts_fxyi[-1][0]),
+    }
+
+
+def estimate_3d_arc_speeds(filled_track, events, table_geo, fps, frame_w, frame_h,
+                           smoothed_px_s=None, debug=False):
+    """统一基于 3D 重力抛物线弧段反演计算事件与逐帧弧段均速, 并做平滑像素兜底。"""
+    arc_kmh_by_frame = {}
+    if not filled_track or fps <= 0:
+        return arc_kmh_by_frame
+    diag = math.hypot(frame_w, frame_h)
+    s_px_m = _estimate_table_px_per_m(table_geo, diag)
+    cam3d = calibrate_camera_from_table(table_geo, frame_w, frame_h)
+
+    ev_list = list(events or [])
+    bnc_and_hit = sorted(
+        [e for e in ev_list if e.get("type") in ("bounce", "hit")],
+        key=lambda e: int(e["frame"]),
+    )
+
+    n_bnc_total = 0
+    n_arc_in = 0
+    n_arc_out = 0
+    max_collect_gap = max(3, int(round(fps * 0.08)))
+    pair_hit_win = max(2, int(round(fps * 0.90)))
+    win_in = int(round(fps * 0.75))
+    win_out = int(round(fps * 0.65))
+
+    if cam3d is not None:
+        P = cam3d["P"]
+        for idx, ev in enumerate(bnc_and_hit):
+            if ev.get("type") != "bounce" or ev.get("table_xy") is None:
+                continue
+            n_bnc_total += 1
+            f_b = int(ev["frame"])
+            xy_m = (float(ev["table_xy"][0]) / 1000.0, float(ev["table_xy"][1]) / 1000.0)
+
+            # L1 来球段: 从落点往前回溯至上一击球/弹跳
+            prev_ev = bnc_and_hit[idx - 1] if idx > 0 else None
+            if prev_ev is None:
+                f_bound = f_b - win_in
+            elif prev_ev.get("type") == "hit":
+                f_bound = max(int(prev_ev["frame"]), f_b - win_in)
+            else:
+                f_bound = max(int(prev_ev["frame"]) + 1, f_b - win_in)
+
+            pts_in = []
+            f_cur = f_b
+            while f_cur >= f_bound:
+                if f_cur in filled_track:
+                    x, y, is_i = filled_track[f_cur]
+                    pts_in.append((f_cur, float(x), float(y), bool(is_i)))
+                elif pts_in and (pts_in[-1][0] - f_cur) > max_collect_gap:
+                    break
+                f_cur -= 1
+            pts_in.reverse()
+            pts_in = _trim_to_single_arc(pts_in, direction=-1, max_gap=max_collect_gap)
+            res_in = _fit_3d_parabolic_arc(P, pts_in, f_b, xy_m, fps, diag, s_px_m)
+            if res_in is not None:
+                n_arc_in += 1
+                v_in = res_in["v_avg"]
+                ev["speed_kmh"] = v_in
+                ev["speed_src"] = "3d_arc"
+                for f_k in filled_track:
+                    if res_in["start_f"] <= f_k <= res_in["end_f"]:
+                        arc_kmh_by_frame[f_k] = v_in
+                if prev_ev is not None and prev_ev.get("type") == "hit":
+                    if 0 < (f_b - int(prev_ev["frame"])) <= pair_hit_win:
+                        prev_ev["speed_kmh"] = v_in
+                        prev_ev["speed_src"] = "3d_arc"
+
+            # L1 弹起段: 从落点往后追溯至下一击球/弹跳
+            next_ev = bnc_and_hit[idx + 1] if idx + 1 < len(bnc_and_hit) else None
+            if next_ev is None:
+                f_next_bound = f_b + win_out
+            elif next_ev.get("type") == "hit":
+                f_next_bound = min(int(next_ev["frame"]), f_b + win_out)
+            else:
+                f_next_bound = min(int(next_ev["frame"]) - 1, f_b + win_out)
+
+            pts_out = []
+            f_cur = f_b
+            while f_cur <= f_next_bound:
+                if f_cur in filled_track:
+                    x, y, is_i = filled_track[f_cur]
+                    pts_out.append((f_cur, float(x), float(y), bool(is_i)))
+                elif pts_out and (f_cur - pts_out[-1][0]) > max_collect_gap:
+                    break
+                f_cur += 1
+            pts_out = _trim_to_single_arc(pts_out, direction=+1, max_gap=max_collect_gap)
+            res_out = _fit_3d_parabolic_arc(P, pts_out, f_b, xy_m, fps, diag, s_px_m)
+            if res_out is not None:
+                n_arc_out += 1
+                v_out = res_out["v_avg"]
+                for f_k in filled_track:
+                    if res_out["start_f"] <= f_k <= res_out["end_f"] and f_k not in arc_kmh_by_frame:
+                        arc_kmh_by_frame[f_k] = v_out
+                if ev.get("speed_kmh") is None:
+                    ev["speed_kmh"] = v_out
+                    ev["speed_src"] = "3d_arc_out"
+
+    # L3 安全平滑兜底: 不再走会爆炸的 img_to_table 单应逐帧差分
+    n_fb = 0
+    if smoothed_px_s and s_px_m > 1.0:
+        win_fb = max(2, int(round(fps * 0.18)))
+        for ev in ev_list:
+            etype = ev.get("type")
+            if etype not in ("bounce", "bounce_out", "hit") or ev.get("speed_kmh") is not None:
+                continue
+            ef = int(ev["frame"])
+            if etype == "hit":
+                f_rng = range(ef + 1, ef + win_fb + 1)
+            else:
+                f_rng = range(ef - win_fb, ef)
+            vals = [smoothed_px_s[fq] for fq in f_rng if fq in smoothed_px_s]
+            if not vals and ef in smoothed_px_s:
+                vals = [smoothed_px_s[ef]]
+            if vals:
+                med_px = float(np.median(vals))
+                v_fb = med_px / s_px_m * 3.6
+                if 3.0 <= v_fb <= 125.0:
+                    ev["speed_kmh"] = v_fb
+                    ev["speed_src"] = "px_fallback"
+                    n_fb += 1
+
+    if debug:
+        all_v = sorted(float(e["speed_kmh"]) for e in ev_list
+                       if e.get("type") in ("bounce", "hit") and e.get("speed_kmh") is not None)
+        p50_v = all_v[len(all_v) // 2] if all_v else 0.0
+        p90_v = all_v[min(len(all_v) - 1, int(len(all_v) * 0.9))] if all_v else 0.0
+        reproj_s = f"{cam3d['reproj']:.2f}px" if cam3d is not None else "N/A"
+        log(f"   3D弹道测速: 相机重投影={reproj_s}, 来球3D弧={n_arc_in}/{n_bnc_total}, "
+            f"弹起3D弧={n_arc_out}, 像素兜底={n_fb}, 事件速度 p50={p50_v:.1f} p90={p90_v:.1f} km/h")
+    return arc_kmh_by_frame
+
+
+def compute_ball_speed_table(filled_track, table_geo, fps, frame_w, frame_h,
+                             events=None, debug=False):
     if not filled_track or fps <= 0:
         return {}, (1.0, 1.0)
     keys = sorted(filled_track.keys())
@@ -3770,31 +4397,26 @@ def compute_ball_speed_table(filled_track, table_geo, fps, frame_w, frame_h):
                if keys[j] in raw_px]
         if acc:
             smoothed[f] = sum(acc) / len(acc)
+
+    arc_kmh = (
+        estimate_3d_arc_speeds(
+            filled_track, events, table_geo, fps, frame_w, frame_h,
+            smoothed_px_s=smoothed, debug=debug)
+        if events is not None else {}
+    )
+    s_px_m = _estimate_table_px_per_m(table_geo, math.hypot(frame_w, frame_h))
+
     table = {}
-    key_index = {f: i for i, f in enumerate(keys)}
     for f in keys:
         px_s = smoothed.get(f, raw_px.get(f))
         if px_s is None:
             continue
         norm = _clamp((px_s - p50 * 0.4) / (p95 - p50 * 0.4 + 1e-6), 0.0, 1.0)
-        kmh = None
-        if table_geo is not None and table_geo.get("homography") is not None:
-            idx = key_index[f]
-            if idx >= 1:
-                f0 = keys[idx - 1]
-                x0, y0, _ = filled_track[f0]
-                x1, y1, _ = filled_track[f]
-                t0 = img_to_table(table_geo, (x0, y0))
-                t1 = img_to_table(table_geo, (x1, y1))
-                df = f - f0
-                if t0 and t1 and 0 < df <= int(fps * 0.4) + 2:
-                    d_mm = math.hypot(t1[0] - t0[0], t1[1] - t0[1])
-                    dt = df / fps
-                    if dt > 0:
-                        raw_kmh = (d_mm / 1000.0) / dt * 3.6
-                        # 抑制高抛球经台面单应性透视放大产生的极端虚高球速
-                        if 0.0 < raw_kmh <= 165.0:
-                            kmh = raw_kmh
+        kmh = arc_kmh.get(f)
+        if kmh is None and s_px_m > 1.0:
+            v_fb = px_s / s_px_m * 3.6
+            if 3.0 <= v_fb <= 125.0:
+                kmh = v_fb
         table[f] = {"px_s": px_s, "kmh": kmh, "norm": norm}
     return table, (p50, p95)
 
@@ -4145,23 +4767,55 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
     def _ground_min_y(x):
         """台外落点的地面高度近似。
 
-        用近端边在该 x 处的 y 加上球台高度(0.76m)对应的像素偏移;
-        单目单应没有高度信息, 这里用近端处 px/m 尺度做一阶近似。
+        取球台四边形在水平位置 x 处的下包络 y (越出左右端点则钳制在端点最下角),
+        加上球台高度(0.76m)对应的旋转不变像素偏移。
         """
         if table_geo is None:
             return None
+        q = table_geo.get("quad")
         nl = table_geo.get("near_left")
         nr = table_geo.get("near_right")
-        if nl is None or nr is None:
-            return None
-        x1, y1 = float(nl[0]), float(nl[1])
-        x2, y2 = float(nr[0]), float(nr[1])
-        if abs(x2 - x1) < 1e-6:
-            base_y = (y1 + y2) * 0.5
+        if q is not None and len(q) == 4:
+            q_pts = np.asarray(q, dtype=np.float64)
+        elif nl is not None and nr is not None:
+            q_pts = np.asarray([nl, nr], dtype=np.float64)
         else:
-            base_y = y1 + (x - x1) / (x2 - x1) * (y2 - y1)
-        near_w = abs(x2 - x1)
-        px_per_m = near_w / TABLE_WID_M if near_w > 10.0 else 0.0
+            return None
+
+        xs = q_pts[:, 0]
+        ys = q_pts[:, 1]
+        xmin, xmax = float(xs.min()), float(xs.max())
+        if x <= xmin + 1e-6:
+            base_y = float(ys[xs <= xmin + 1.0].max())
+        elif x >= xmax - 1e-6:
+            base_y = float(ys[xs >= xmax - 1.0].max())
+        else:
+            n_pts = len(q_pts)
+            edge_idx_list = [(0, 1)] if n_pts == 2 else [(i, (i + 1) % n_pts) for i in range(n_pts)]
+            cand_ys = []
+            for i0, i1 in edge_idx_list:
+                x1, y1 = float(q_pts[i0, 0]), float(q_pts[i0, 1])
+                x2, y2 = float(q_pts[i1, 0]), float(q_pts[i1, 1])
+                if (x1 - x) * (x2 - x) <= 0.0:
+                    if abs(x2 - x1) < 1e-6:
+                        cand_ys.extend((y1, y2))
+                    else:
+                        t = (x - x1) / (x2 - x1)
+                        cand_ys.append(y1 + t * (y2 - y1))
+            base_y = float(max(cand_ys)) if cand_ys else float(ys.max())
+
+        px_per_m = float(table_geo.get("s_px_m") or 0.0)
+        if px_per_m <= 1.0:
+            fl = table_geo.get("far_left")
+            fr = table_geo.get("far_right")
+            if fl is not None and fr is not None and nl is not None and nr is not None:
+                fl_a = np.asarray(fl, dtype=np.float64)
+                fr_a = np.asarray(fr, dtype=np.float64)
+                nl_a = np.asarray(nl, dtype=np.float64)
+                nr_a = np.asarray(nr, dtype=np.float64)
+                w_px = max(float(np.linalg.norm(fr_a - fl_a)), float(np.linalg.norm(nr_a - nl_a)))
+                l_px = max(float(np.linalg.norm(nl_a - fl_a)), float(np.linalg.norm(nr_a - fr_a)))
+                px_per_m = max(w_px / TABLE_WID_M, l_px / TABLE_LEN_M)
         return base_y + TABLE_HEIGHT_M * px_per_m
 
     def _near_ground(x, y):
@@ -4170,20 +4824,6 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
         if gy is None:
             return True
         return y >= gy - max(2.0, 2.0 * ball_radius)
-
-    def speed_kmh(k0, k1, p0, p1):
-        if table_geo is None:
-            return None
-        t0 = img_to_table(table_geo, (p0[1], p0[2]))
-        t1 = img_to_table(table_geo, (p1[1], p1[2]))
-        if t0 is None or t1 is None:
-            return None
-        d_mm = math.hypot(t1[0] - t0[0], t1[1] - t0[1])
-        dt = (k1 - k0) / fps
-        if dt <= 0:
-            return None
-        v_kmh = (d_mm / 1000.0) / dt * 3.6
-        return v_kmh if 0.0 < v_kmh <= 165.0 else None
 
     bounce_halves = {}
     last_bounce_frame = -10 ** 9
@@ -4320,7 +4960,6 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
                     last_bounce_frame = f
                     last_ok_frame = f
                     last_ok_half = half
-                    spd = speed_kmh(f_p, f_n, pts[i - 1], pts[i + 1])
                     hitter_txy = None
                     if last_hit_ev is not None and 0 < (f - last_hit_frame) <= int(round(fps * 0.95)):
                         hitter_txy = last_hit_ev.get("player_table_xy")
@@ -4329,7 +4968,7 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
                         hitter_txy = _lookup_player_txy(max(0, f - int(round(fps * 0.22))), opp_slot)
                     events.append({"frame": f, "x": x, "y": geom_y, "type": ev_type,
                                    "half": half, "adopted": adopted,
-                                   "table_xy": txy, "speed_kmh": spd,
+                                   "table_xy": txy, "speed_kmh": None,
                                    "hitter_table_xy": hitter_txy,
                                    "source": ("gap_edge" if tail_gap else
                                               ("local_peak" if is_local_peak else "table_reversal"))})
@@ -4344,10 +4983,9 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
                     # 要求球心已到地面高度, 避免把台外空中的球投影成台外落点
                     ev_type = "bounce_out"
                     last_bounce_frame = f
-                    spd = speed_kmh(f_p, f_n, pts[i - 1], pts[i + 1])
                     events.append({"frame": f, "x": x, "y": geom_y, "type": "bounce_out",
                                    "half": None, "adopted": "out",
-                                   "table_xy": txy, "speed_kmh": spd,
+                                   "table_xy": txy, "speed_kmh": None,
                                    "hitter_table_xy": None, "source": "out"})
         if ev_type is None and (f - last_bounce_frame) >= 2 and (f - last_hit_frame) >= hit_cooldown_frames:
             vx_prev, vx_next = x - x_p, x_n - x
@@ -4368,7 +5006,6 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
             if (is_vx_flip or is_racket_hit) and dir_reversed and _in_hit_zone(x, y):
                 ev_type = "hit"
                 last_hit_frame = f
-                spd = speed_kmh(f_p, f_n, pts[i - 1], pts[i + 1])
                 txy = img_to_table(table_geo, (x, y)) if has_geo else None
                 out_norm = math.hypot(vx_next, vy_next)
                 if out_norm > 1e-3:
@@ -4410,7 +5047,7 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
                 last_hit_ev = {
                     "frame": f, "x": hit_x, "y": hit_y, "type": ev_type,
                     "half": None, "adopted": None,
-                    "table_xy": txy, "speed_kmh": spd,
+                    "table_xy": txy, "speed_kmh": None,
                     "dir_x": float(dx_u), "dir_y": float(dy_u),
                     "racket_snorm": r_snorm, "slot": h_slot,
                     "player_table_xy": p_txy,
@@ -5680,337 +6317,1083 @@ def _pick_top_speed_segments(rallies, ball_speed_table, fps, total_frames,
 
 
 # =====================================================================
-#  7) 渲染 — 特效系统
+#  7) 渲染 — 特效系统（现代赛事战术玻璃卡：与移动端 fx_core.cpp 1:1 对齐）
 # =====================================================================
+_VECTOR_GLYPHS = {
+    " ": (2.8, ()),
+    "-": (4.0, (((0.8, 3.5), (3.2, 3.5)),)),
+    ".": (2.6, (((1.2, 6.3), (1.4, 6.3)),)),
+    "/": (3.8, (((3.1, 0.4), (0.9, 6.6)),)),
+    ":": (2.6, (((1.2, 2.2), (1.4, 2.2)), ((1.2, 5.4), (1.4, 5.4)))),
+    "0": (4.6, (((0.6, 1.2), (1.3, 0.4), (3.3, 0.4), (4.0, 1.2), (4.0, 5.8), (3.3, 6.6), (1.3, 6.6), (0.6, 5.8), (0.6, 1.2)),)),
+    "1": (4.6, (((1.1, 1.6), (2.5, 0.4), (2.5, 6.6)), ((1.1, 6.6), (3.7, 6.6)))),
+    "2": (4.6, (((0.7, 1.5), (1.4, 0.4), (3.3, 0.4), (4.0, 1.3), (4.0, 2.5), (0.6, 6.6), (4.1, 6.6)),)),
+    "3": (4.6, (((0.7, 1.2), (1.4, 0.4), (3.2, 0.4), (3.9, 1.2), (3.9, 2.6), (3.1, 3.3), (1.8, 3.3)),
+                ((3.1, 3.3), (4.0, 4.1), (4.0, 5.7), (3.2, 6.6), (1.3, 6.6), (0.6, 5.8)))),
+    "4": (4.6, (((3.4, 6.6), (3.4, 0.4), (0.5, 4.6), (4.2, 4.6)),)),
+    "5": (4.6, (((3.9, 0.4), (0.8, 0.4), (0.8, 3.2), (3.1, 3.2), (4.0, 4.0), (4.0, 5.7), (3.2, 6.6), (1.3, 6.6), (0.6, 5.8)),)),
+    "6": (4.6, (((3.7, 1.0), (3.0, 0.4), (1.5, 0.4), (0.7, 1.3), (0.7, 5.7), (1.4, 6.6), (3.3, 6.6), (4.0, 5.7), (4.0, 4.1), (3.3, 3.3), (1.4, 3.3), (0.7, 4.1)),)),
+    "7": (4.6, (((0.6, 0.4), (4.0, 0.4), (1.8, 6.6)),)),
+    "8": (4.6, (((1.4, 3.4), (0.7, 2.6), (0.7, 1.2), (1.4, 0.4), (3.2, 0.4), (3.9, 1.2), (3.9, 2.6), (3.2, 3.4),
+                 (1.4, 3.4), (0.6, 4.2), (0.6, 5.8), (1.4, 6.6), (3.2, 6.6), (4.0, 5.8), (4.0, 4.2), (3.2, 3.4)),)),
+    "9": (4.6, (((0.9, 6.0), (1.6, 6.6), (3.1, 6.6), (3.9, 5.7), (3.9, 1.3), (3.2, 0.4), (1.3, 0.4), (0.6, 1.3), (0.6, 2.9), (1.3, 3.7), (3.2, 3.7), (3.9, 2.9)),)),
+    "A": (4.6, (((0.4, 6.6), (2.3, 0.4), (4.2, 6.6)), ((1.1, 4.6), (3.5, 4.6)))),
+    "B": (4.6, (((0.7, 6.6), (0.7, 0.4), (2.9, 0.4), (3.7, 1.1), (3.7, 2.6), (2.9, 3.4), (0.7, 3.4)),
+                ((2.9, 3.4), (3.9, 4.2), (3.9, 5.8), (2.9, 6.6), (0.7, 6.6)))),
+    "C": (4.6, (((4.0, 1.3), (3.2, 0.4), (1.4, 0.4), (0.6, 1.3), (0.6, 5.7), (1.4, 6.6), (3.2, 6.6), (4.0, 5.7)),)),
+    "D": (4.6, (((0.7, 6.6), (0.7, 0.4), (2.7, 0.4), (3.9, 1.5), (3.9, 5.5), (2.7, 6.6), (0.7, 6.6)),)),
+    "E": (4.4, (((3.9, 0.4), (0.7, 0.4), (0.7, 6.6), (3.9, 6.6)), ((0.7, 3.4), (3.3, 3.4)))),
+    "F": (4.3, (((3.9, 0.4), (0.7, 0.4), (0.7, 6.6)), ((0.7, 3.5), (3.3, 3.5)))),
+    "G": (4.6, (((4.0, 1.3), (3.2, 0.4), (1.4, 0.4), (0.6, 1.3), (0.6, 5.7), (1.4, 6.6), (3.4, 6.6), (4.0, 5.8), (4.0, 3.7), (2.4, 3.7)),)),
+    "H": (4.6, (((0.7, 0.4), (0.7, 6.6)), ((3.9, 0.4), (3.9, 6.6)), ((0.7, 3.4), (3.9, 3.4)))),
+    "I": (2.8, (((1.4, 0.4), (1.4, 6.6)),)),
+    "J": (4.3, (((3.6, 0.4), (3.6, 5.5), (2.8, 6.6), (1.3, 6.6), (0.6, 5.7)),)),
+    "K": (4.5, (((0.7, 0.4), (0.7, 6.6)), ((3.9, 0.4), (0.8, 3.6), (4.0, 6.6)))),
+    "L": (4.3, (((0.7, 0.4), (0.7, 6.6), (3.9, 6.6)),)),
+    "M": (4.8, (((0.6, 6.6), (0.6, 0.4), (2.4, 4.2), (4.2, 0.4), (4.2, 6.6)),)),
+    "N": (4.6, (((0.7, 6.6), (0.7, 0.4), (3.9, 6.6), (3.9, 0.4)),)),
+    "O": (4.6, (((0.6, 1.3), (1.4, 0.4), (3.2, 0.4), (4.0, 1.3), (4.0, 5.7), (3.2, 6.6), (1.4, 6.6), (0.6, 5.7), (0.6, 1.3)),)),
+    "P": (4.5, (((0.7, 6.6), (0.7, 0.4), (3.1, 0.4), (3.9, 1.2), (3.9, 2.8), (3.1, 3.6), (0.7, 3.6)),)),
+    "Q": (4.6, (((0.6, 1.3), (1.4, 0.4), (3.2, 0.4), (4.0, 1.3), (4.0, 5.7), (3.2, 6.6), (1.4, 6.6), (0.6, 5.7), (0.6, 1.3)),
+                ((2.8, 5.1), (4.3, 6.8)))),
+    "R": (4.6, (((0.7, 6.6), (0.7, 0.4), (3.1, 0.4), (3.9, 1.2), (3.9, 2.7), (3.1, 3.5), (0.7, 3.5)),
+                ((2.5, 3.5), (4.0, 6.6)))),
+    "S": (4.6, (((3.9, 1.2), (3.2, 0.4), (1.4, 0.4), (0.7, 1.2), (0.7, 2.4), (1.4, 3.2), (3.2, 3.6), (4.0, 4.4), (4.0, 5.8), (3.2, 6.6), (1.4, 6.6), (0.6, 5.8)),)),
+    "T": (4.6, (((0.4, 0.4), (4.2, 0.4)), ((2.3, 0.4), (2.3, 6.6)))),
+    "U": (4.6, (((0.7, 0.4), (0.7, 5.7), (1.5, 6.6), (3.1, 6.6), (3.9, 5.7), (3.9, 0.4)),)),
+    "V": (4.6, (((0.5, 0.4), (2.3, 6.6), (4.1, 0.4)),)),
+    "W": (5.0, (((0.4, 0.4), (1.4, 6.6), (2.5, 2.6), (3.6, 6.6), (4.6, 0.4)),)),
+    "X": (4.6, (((0.6, 0.4), (4.0, 6.6)), ((4.0, 0.4), (0.6, 6.6)))),
+    "Y": (4.6, (((0.6, 0.4), (2.3, 3.6), (4.0, 0.4)), ((2.3, 3.6), (2.3, 6.6)))),
+    "Z": (4.6, (((0.6, 0.4), (4.0, 0.4), (0.6, 6.6), (4.0, 6.6)),)),
+}
+
+_VEC_MASK_CACHE = {}
+_VEC_SPRITE_CACHE = {}
+_CONE_SPRITE_CACHE = {}
+
+
+def _measure_vec_text(text, height_px):
+    if not text:
+        return 0.0
+    sc = height_px / 7.0
+    tracking = 1.35
+    total = 0.0
+    n = len(text)
+    for idx, ch in enumerate(text):
+        g = _VECTOR_GLYPHS.get(ch.upper(), _VECTOR_GLYPHS[" "])
+        total += g[0] * sc
+        if idx + 1 < n:
+            total += tracking * sc
+    return total
+
+
+def _premul_to_u8_pair(premul_bgra_f32):
+    """将 (H, W, 4) 预乘 BGRA float32 转为 OpenCV C++ SIMD 定点混合对 (pre_u8, inv_u8)。"""
+    pre_u8 = np.ascontiguousarray(
+        np.clip(np.rint(premul_bgra_f32[:, :, :3]), 0.0, 255.0).astype(np.uint8)
+    )
+    inv_a = np.clip(np.rint((1.0 - premul_bgra_f32[:, :, 3]) * 255.0), 0.0, 255.0).astype(np.uint8)
+    inv_u8 = np.ascontiguousarray(np.repeat(inv_a[:, :, None], 3, axis=2))
+    return pre_u8, inv_u8
+
+
+def _blend_u8_pair_roi(frame, x0, y0, pre_u8, inv_u8):
+    """使用 OpenCV SIMD 定点指令将预乘对 (pre_u8, inv_u8) 原地混合到 frame(uint8)。"""
+    fh, fw = frame.shape[:2]
+    lh, lw = pre_u8.shape[:2]
+    ix0, iy0 = int(x0), int(y0)
+    cx0, cy0 = max(0, ix0), max(0, iy0)
+    cx1, cy1 = min(fw, ix0 + lw), min(fh, iy0 + lh)
+    if cx1 <= cx0 or cy1 <= cy0:
+        return
+    dst = frame[cy0:cy1, cx0:cx1]
+    pre_s = pre_u8[cy0 - iy0:cy1 - iy0, cx0 - ix0:cx1 - ix0]
+    inv_s = inv_u8[cy0 - iy0:cy1 - iy0, cx0 - ix0:cx1 - ix0]
+    tmp = cv2.multiply(dst, inv_s, scale=1.0 / 255.0)
+    cv2.add(tmp, pre_s, dst=dst)
+
+
+def _get_vec_text_mask(text, height_px, stroke_ratio):
+    h_q = round(height_px, 2)
+    r_q = round(stroke_ratio, 3)
+    key = (text, h_q, r_q)
+    cached = _VEC_MASK_CACHE.get(key)
+    if cached is not None:
+        return cached
+    thick = max(1.1, height_px * stroke_ratio)
+    tw = _measure_vec_text(text, height_px)
+    pad = thick + 2.0
+    mw = max(2, int(math.ceil(tw + pad * 2.0)))
+    mh = max(2, int(math.ceil(height_px + pad * 2.0)))
+    ss = 3
+    canvas = np.zeros((mh * ss, mw * ss), dtype=np.uint8)
+    sc = height_px / 7.0
+    tracking = 1.35
+    r_ss = max(1, int(round(thick * ss * 0.5)))
+    cx = pad
+    for ch in text:
+        g = _VECTOR_GLYPHS.get(ch.upper(), _VECTOR_GLYPHS[" "])
+        for st in g[1]:
+            pts_ss = [(int(round((cx + px * sc) * ss)),
+                       int(round((pad + py * sc) * ss))) for px, py in st]
+            if len(pts_ss) == 1:
+                cv2.circle(canvas, pts_ss[0], r_ss, 255, -1, cv2.LINE_AA)
+            elif len(pts_ss) >= 2:
+                if len(pts_ss) == 2 and pts_ss[0] == pts_ss[1]:
+                    cv2.circle(canvas, pts_ss[0], r_ss, 255, -1, cv2.LINE_AA)
+                else:
+                    for j in range(1, len(pts_ss)):
+                        cv2.line(canvas, pts_ss[j - 1], pts_ss[j], 255,
+                                 max(1, r_ss * 2), cv2.LINE_AA)
+                    for pt in pts_ss:
+                        cv2.circle(canvas, pt, r_ss, 255, -1, cv2.LINE_AA)
+        cx += (g[0] + tracking) * sc
+    mask_1x = cv2.resize(canvas, (mw, mh), interpolation=cv2.INTER_AREA).astype(np.float32) * (1.0 / 255.0)
+    cached = (pad, mask_1x)
+    if len(_VEC_MASK_CACHE) > 512:
+        _VEC_MASK_CACHE.clear()
+    _VEC_MASK_CACHE[key] = cached
+    return cached
+
+
+def _paint_vec_text_premul(buf, ox, oy, x, y, height_px, stroke_ratio, text, bgr, alpha=1.0, shadow=True):
+    """直接将矢量文本（含可选阴影）合成到预乘 BGRA float32 缓冲 buf 上。"""
+    if not text or height_px < 1.5 or alpha <= 1e-4:
+        return
+    pad, mask_1x = _get_vec_text_mask(text, height_px, stroke_ratio)
+    lh, lw = buf.shape[:2]
+    mh, mw = mask_1x.shape[:2]
+
+    def _stamp(px, py, col, al):
+        ix0, iy0 = int(round(px - pad)) - ox, int(round(py - pad)) - oy
+        cx0, cy0 = max(0, ix0), max(0, iy0)
+        cx1, cy1 = min(lw, ix0 + mw), min(lh, iy0 + mh)
+        if cx1 <= cx0 or cy1 <= cy0:
+            return
+        m = mask_1x[cy0 - iy0:cy1 - iy0, cx0 - ix0:cx1 - ix0]
+        _paint_premul_over(buf[cy0:cy1, cx0:cx1], m, np.array(col, dtype=np.float32), al)
+
+    if shadow:
+        thick = max(1.1, height_px * stroke_ratio)
+        sh_off = max(0.8, thick * 0.42)
+        _stamp(x + sh_off, y + sh_off, _HUD["text_shadow"], alpha * 0.72)
+    _stamp(x, y, bgr, alpha)
+
+
+def _draw_vec_text(frame, x, y, height_px, stroke_ratio, text, bgr, alpha=1.0, shadow=True):
+    """整串矢量文字 Sprite 缓存（含阴影合并），命中时单次 OpenCV SIMD 混合。"""
+    if not text or height_px < 1.5 or alpha <= 1e-4:
+        return
+    bgr_k = (int(round(bgr[0])), int(round(bgr[1])), int(round(bgr[2])))
+    key = (text, round(height_px, 2), round(stroke_ratio, 3), bgr_k, round(alpha, 2), bool(shadow))
+    cached = _VEC_SPRITE_CACHE.get(key)
+    if cached is None:
+        pad, mask_1x = _get_vec_text_mask(text, height_px, stroke_ratio)
+        thick = max(1.1, height_px * stroke_ratio)
+        sh_off = max(0.8, thick * 0.42) if shadow else 0.0
+        sh_px = int(round(sh_off))
+        mh, mw = mask_1x.shape[:2]
+        buf = np.zeros((mh + max(0, sh_px), mw + max(0, sh_px), 4), dtype=np.float32)
+        if shadow:
+            _paint_premul_over(buf[sh_px:sh_px + mh, sh_px:sh_px + mw],
+                               mask_1x, np.array(_HUD["text_shadow"], dtype=np.float32), alpha * 0.72)
+        _paint_premul_over(buf[0:mh, 0:mw], mask_1x, np.array(bgr, dtype=np.float32), alpha)
+        pre_u8, inv_u8 = _premul_to_u8_pair(buf)
+        cached = (pad, pre_u8, inv_u8)
+        if len(_VEC_SPRITE_CACHE) > 512:
+            _VEC_SPRITE_CACHE.clear()
+        _VEC_SPRITE_CACHE[key] = cached
+    pad, pre_u8, inv_u8 = cached
+    _blend_u8_pair_roi(frame, round(x - pad), round(y - pad), pre_u8, inv_u8)
+
+
+def _draw_cone_sprite(frame, cx, cy, r_in, r_out, ang_rad, half_span, slot, es, bgr, a_in=0.42):
+    """按 5° 分箱缓存球员 ±38° 径向渐变光锥 Sprite，单次 SIMD 贴图。"""
+    ang_bin = int(round(math.degrees(ang_rad) / 5.0)) % 72
+    key = (slot, ang_bin, round(es, 2))
+    cached = _CONE_SPRITE_CACHE.get(key)
+    if cached is None:
+        pad = int(math.ceil(r_out + 2.0))
+        sz = pad * 2 + 1
+        ang_c = math.radians(ang_bin * 5.0)
+        xs = (np.arange(sz, dtype=np.float32) - pad)[None, :]
+        ys = (np.arange(sz, dtype=np.float32) - pad)[:, None]
+        dist = np.hypot(xs, ys)
+        ang = np.arctan2(ys, xs)
+        da = np.arctan2(np.sin(ang - ang_c), np.cos(ang - ang_c))
+        t_ang = da / half_span
+        ang_cov = np.clip((half_span - np.abs(da)) * np.maximum(dist, 1.0) + 0.5, 0.0, 1.0)
+        edge = np.clip(1.0 - 0.55 * (t_ang * t_ang), 0.0, 1.0)
+        rad_cov = np.clip(r_out + 0.5 - dist, 0.0, 1.0) * np.clip(dist - r_in + 0.5, 0.0, 1.0)
+        rt = np.clip((dist - r_in) / max(1e-4, r_out - r_in), 0.0, 1.0)
+        a = ang_cov * rad_cov * edge * (a_in * (1.0 - rt))
+        buf = np.zeros((sz, sz, 4), dtype=np.float32)
+        col = np.array(bgr, dtype=np.float32).reshape(1, 1, 3)
+        buf[:, :, :3] = col * a[:, :, None]
+        buf[:, :, 3] = a
+        pre_u8, inv_u8 = _premul_to_u8_pair(buf)
+        cached = (pad, pre_u8, inv_u8)
+        if len(_CONE_SPRITE_CACHE) > 256:
+            _CONE_SPRITE_CACHE.clear()
+        _CONE_SPRITE_CACHE[key] = cached
+    pad, pre_u8, inv_u8 = cached
+    _blend_u8_pair_roi(frame, round(cx) - pad, round(cy) - pad, pre_u8, inv_u8)
+
+
+def _sdf_rounded_box_mask(xs, ys, x0, y0, x1, y1, radius):
+    cx = 0.5 * (x0 + x1)
+    cy = 0.5 * (y0 + y1)
+    hw = max(0.0, 0.5 * (x1 - x0))
+    hh = max(0.0, 0.5 * (y1 - y0))
+    r = _clamp(radius, 0.0, min(hw, hh))
+    qx = np.abs(xs - cx) - (hw - r)
+    qy = np.abs(ys - cy) - (hh - r)
+    outside = np.hypot(np.maximum(qx, 0.0), np.maximum(qy, 0.0))
+    inside = np.minimum(np.maximum(qx, qy), 0.0)
+    return outside + inside - r
+
+
+def _paint_premul_over(dst, mask, bgr, alpha):
+    """dst 为 (H, W, 4) 预乘 BGRA float32，在其上做 source-over 合成纯色/渐变层。"""
+    a = np.clip(mask, 0.0, 1.0) * float(alpha)
+    col = bgr.reshape(1, 1, 3) if bgr.ndim == 1 else bgr
+    dst[:, :, :3] = col * a[:, :, None] + dst[:, :, :3] * (1.0 - a[:, :, None])
+    dst[:, :, 3] = a + dst[:, :, 3] * (1.0 - a)
+
+
+def _paint_rounded_rect_grad(dst, ox, oy, x0, y0, x1, y1, r, bgr_top, a_top, bgr_bot, a_bot):
+    lh, lw = dst.shape[:2]
+    xs = (np.arange(lw, dtype=np.float32) + ox + 0.5)[None, :]
+    ys = (np.arange(lh, dtype=np.float32) + oy + 0.5)[:, None]
+    dist = _sdf_rounded_box_mask(xs, ys, x0, y0, x1, y1, r)
+    cov = np.clip(0.5 - dist, 0.0, 1.0)
+    t = np.clip((ys - y0) / max(1e-4, y1 - y0), 0.0, 1.0)
+    c0 = np.array(bgr_top, dtype=np.float32).reshape(1, 1, 3)
+    c1 = np.array(bgr_bot, dtype=np.float32).reshape(1, 1, 3)
+    grad_bgr = c0 * (1.0 - t[:, :, None]) + c1 * t[:, :, None]
+    a = cov * (a_top * (1.0 - t) + a_bot * t)
+    dst[:, :, :3] = grad_bgr * a[:, :, None] + dst[:, :, :3] * (1.0 - a[:, :, None])
+    dst[:, :, 3] = a + dst[:, :, 3] * (1.0 - a)
+
+
+def _paint_rounded_rect_stroke(dst, ox, oy, x0, y0, x1, y1, r, thick, bgr, alpha):
+    lh, lw = dst.shape[:2]
+    xs = (np.arange(lw, dtype=np.float32) + ox + 0.5)[None, :]
+    ys = (np.arange(lh, dtype=np.float32) + oy + 0.5)[:, None]
+    d_out = _sdf_rounded_box_mask(xs, ys, x0, y0, x1, y1, r)
+    d_in = _sdf_rounded_box_mask(xs, ys, x0 + thick, y0 + thick, x1 - thick, y1 - thick, max(0.0, r - thick))
+    cov = np.clip(0.5 - d_out, 0.0, 1.0) * np.clip(d_in + 0.5, 0.0, 1.0)
+    _paint_premul_over(dst, cov, np.array(bgr, dtype=np.float32), alpha)
+
+
+def _paint_rect_grad_premul(dst, ox, oy, x0, y0, x1, y1, bgr_top, a_top, bgr_bot, a_bot):
+    lh, lw = dst.shape[:2]
+    xs = (np.arange(lw, dtype=np.float32) + ox + 0.5)[None, :]
+    ys = (np.arange(lh, dtype=np.float32) + oy + 0.5)[:, None]
+    cov_x = np.clip(xs - x0 + 0.5, 0.0, 1.0) * np.clip(x1 - xs + 0.5, 0.0, 1.0)
+    cov_y = np.clip(ys - y0 + 0.5, 0.0, 1.0) * np.clip(y1 - ys + 0.5, 0.0, 1.0)
+    cov = cov_x * cov_y
+    t = np.clip((ys - y0) / max(1e-4, y1 - y0), 0.0, 1.0)
+    c0 = np.array(bgr_top, dtype=np.float32).reshape(1, 1, 3)
+    c1 = np.array(bgr_bot, dtype=np.float32).reshape(1, 1, 3)
+    grad_bgr = c0 * (1.0 - t[:, :, None]) + c1 * t[:, :, None]
+    a = cov * (a_top * (1.0 - t) + a_bot * t)
+    dst[:, :, :3] = grad_bgr * a[:, :, None] + dst[:, :, :3] * (1.0 - a[:, :, None])
+    dst[:, :, 3] = a + dst[:, :, 3] * (1.0 - a)
+
+
+def _paint_segment_premul(dst, ox, oy, x0, y0, x1, y1, thick, bgr, alpha, round_cap=True):
+    lh, lw = dst.shape[:2]
+    xs = (np.arange(lw, dtype=np.float32) + ox + 0.5)[None, :]
+    ys = (np.arange(lh, dtype=np.float32) + oy + 0.5)[:, None]
+    dx, dy = float(x1 - x0), float(y1 - y0)
+    l2 = dx * dx + dy * dy
+    if l2 < 1e-6:
+        dist = np.hypot(xs - x0, ys - y0)
+    else:
+        proj = ((xs - x0) * dx + (ys - y0) * dy) / l2
+        t = np.clip(proj, 0.0, 1.0)
+        dist = np.hypot(xs - (x0 + t * dx), ys - (y0 + t * dy))
+        if not round_cap:
+            dist = np.where((proj >= 0.0) & (proj <= 1.0), dist, 1e6)
+    cov = np.clip(max(0.4, thick * 0.5) + 0.5 - dist, 0.0, 1.0)
+    _paint_premul_over(dst, cov, np.array(bgr, dtype=np.float32), alpha)
+
+
+def _paint_dashed_premul(dst, ox, oy, x0, y0, x1, y1, thick, dash, gap, bgr, alpha):
+    dx, dy = float(x1 - x0), float(y1 - y0)
+    length = math.hypot(dx, dy)
+    if length < 0.5:
+        return
+    ux, uy = dx / length, dy / length
+    step = max(2.0, float(dash + gap))
+    d = 0.0
+    while d < length:
+        d2 = min(length, d + dash)
+        _paint_segment_premul(dst, ox, oy, x0 + ux * d, y0 + uy * d, x0 + ux * d2, y0 + uy * d2,
+                              thick, bgr, alpha, round_cap=True)
+        d += step
+
+
+def _paint_circle_premul(dst, ox, oy, cx, cy, rad, bgr, alpha):
+    lh, lw = dst.shape[:2]
+    xs = (np.arange(lw, dtype=np.float32) + ox + 0.5)[None, :]
+    ys = (np.arange(lh, dtype=np.float32) + oy + 0.5)[:, None]
+    cov = np.clip(rad + 0.5 - np.hypot(xs - cx, ys - cy), 0.0, 1.0)
+    _paint_premul_over(dst, cov, np.array(bgr, dtype=np.float32), alpha)
+
+
 class MiniTable:
-    """右上角迷你球台: 支持经典落点连线模式与外扩球员站位战术雷达模式。"""
-    def __init__(self, frame_w, frame_h):
-        self.frame_w = frame_w
-        self.frame_h = frame_h
-        self.ui_scale = _clamp(frame_h / 1080.0, 0.60, 2.2)
-        self.margin = max(8, int(frame_w * 0.015))
+    """右上角现代赛事战术玻璃卡（造型 A · 悬浮正交精修 + 按时序着色）。"""
+    def __init__(self, frame_w, frame_h, fps=25.0):
+        self.frame_w = int(frame_w)
+        self.frame_h = int(frame_h)
+        self.fps = max(1.0, float(fps))
+        self.ui_scale = _clamp(frame_h / 1080.0, 0.55, 2.2)
+        self.margin_x = max(12.0, round(frame_w * 0.016))
+        self.margin_y = max(12.0, round(frame_h * 0.022))
         self._x_max = TABLE_WID_M * 1000.0
         self._y_max = TABLE_LEN_M * 1000.0
 
-        # 1) 经典紧凑球台布局 (show_radar=False)
-        self.h = max(60, int(frame_h * 0.30))
-        self.w = max(34, int(self.h / TABLE_RATIO))
-        self.x0 = frame_w - self.w - self.margin
-        self.y0 = self.margin
-        self.sx = self.w / self._x_max
-        self.sy = self.h / self._y_max
-        self._bg_classic = np.full((self.h, self.w, 3), _HUD["table"], dtype=np.uint8)
-
-        # 2) 战术雷达外扩沙盘布局 (show_radar=True: 上下左右留出球员跑动区)
-        self.rad_h = max(84, int(frame_h * 0.35))
-        self.rad_pad_y = max(14, int(self.rad_h * 0.17))
-        self.rad_th = max(48, self.rad_h - 2 * self.rad_pad_y)
-        self.rad_tw = max(28, int(round(self.rad_th / TABLE_RATIO)))
-        self.rad_pad_x = max(12, int(round(self.rad_tw * 0.30)))
-        self.rad_w = self.rad_tw + 2 * self.rad_pad_x
-        self.rad_x0 = max(2, frame_w - self.rad_w - self.margin)
-        self.rad_y0 = self.margin
-        self.rad_tx0 = self.rad_x0 + self.rad_pad_x
-        self.rad_ty0 = self.rad_y0 + self.rad_pad_y
-        self.rad_sx = self.rad_tw / self._x_max
-        self.rad_sy = self.rad_th / self._y_max
-        self._bg_apron = np.full((self.rad_h, self.rad_w, 3), _HUD["apron"], dtype=np.uint8)
-        self._bg_rad_tbl = np.full((self.rad_th, self.rad_tw, 3), _HUD["table"], dtype=np.uint8)
-
         self._breadcrumbs = {0: deque(maxlen=18), 1: deque(maxlen=18)}
+        self._card_cache = {}
+        self._ripple_key = None
+        self._ripple_age = -1
+        self._prev_score_far = None
+        self._prev_score_near = None
+        self._far_pulse = 0
+        self._near_pulse = 0
+
+        self.last_card_w = min(210.0 * self.ui_scale, frame_w * 0.34)
+        self.last_es = self.ui_scale
+        self.last_speed_kmh = 0.0
+        self.last_has_card = False
 
     def reset_breadcrumbs(self):
         self._breadcrumbs[0].clear()
         self._breadcrumbs[1].clear()
+        self._ripple_key = None
+        self._ripple_age = -1
 
-    def _map_table_pt(self, txy, radar=False, clamp_to_table=True):
+    def _compute_layout(self, show_table_area, show_radar, show_score):
+        us = self.ui_scale
+        card_x1 = self.frame_w - self.margin_x
+        card_y0 = self.margin_y
+        card_pad_x = 10.0 * us
+        card_pad_y = 8.0 * us
+        score_h = 34.0 * us
+        card_radius = 10.0 * us
+        tbl_w = tbl_h = pad_x = pad_y = arena_w = arena_h = 0.0
+        has_main_card = False
+
+        if show_table_area:
+            has_main_card = True
+            if show_radar:
+                tbl_h = 232.0 * us
+                tbl_w = tbl_h / TABLE_RATIO
+                pad_x = tbl_w * 0.32
+                pad_y = tbl_h * 0.18
+            else:
+                tbl_h = 260.0 * us
+                tbl_w = tbl_h / TABLE_RATIO
+                pad_x = 24.0 * us
+                pad_y = 16.0 * us
+            arena_w = tbl_w + 2.0 * pad_x
+            arena_h = tbl_h + 2.0 * pad_y
+            raw_card_w = arena_w + 2.0 * card_pad_x
+            max_card_w = self.frame_w * 0.36
+            card_s = (max_card_w / raw_card_w) if (raw_card_w > max_card_w and raw_card_w > 1.0) else 1.0
+            es = us * card_s
+            tbl_w *= card_s
+            tbl_h *= card_s
+            pad_x *= card_s
+            pad_y *= card_s
+            arena_w *= card_s
+            arena_h *= card_s
+            card_pad_x *= card_s
+            card_pad_y *= card_s
+            score_h *= card_s
+            card_radius *= card_s
+            card_w = arena_w + 2.0 * card_pad_x
+            bar_sum = (2.0 * score_h) if show_score else 0.0
+            card_h = card_pad_y * 2.0 + bar_sum + arena_h
+        elif show_score:
+            has_main_card = True
+            card_w = min(188.0 * us, self.frame_w * 0.34)
+            card_s = min(1.0, card_w / max(1.0, 188.0 * us))
+            es = us * card_s
+            score_h = 34.0 * es
+            card_pad_x = 10.0 * es
+            card_pad_y = 8.0 * es
+            card_radius = 10.0 * es
+            card_h = 2.0 * score_h + 2.0 * card_pad_y + 4.0 * es
+        else:
+            card_w = min(210.0 * us, self.frame_w * 0.34)
+            card_s = min(1.0, card_w / max(1.0, 210.0 * us))
+            es = us * card_s
+            card_pad_x = 10.0 * es
+            card_pad_y = 8.0 * es
+            card_radius = 10.0 * es
+            card_h = 0.0
+
+        card_x0 = max(2.0, card_x1 - card_w)
+        card_y1 = card_y0 + card_h
+        return {
+            "has_main_card": has_main_card,
+            "show_table_area": show_table_area,
+            "show_radar": show_radar,
+            "show_score": show_score,
+            "es": es,
+            "card_x0": card_x0, "card_y0": card_y0,
+            "card_x1": card_x1, "card_y1": card_y1,
+            "card_w": card_w, "card_h": card_h,
+            "card_pad_x": card_pad_x, "card_pad_y": card_pad_y,
+            "score_h": score_h, "card_radius": card_radius,
+            "tbl_w": tbl_w, "tbl_h": tbl_h,
+            "pad_x": pad_x, "pad_y": pad_y,
+            "arena_w": arena_w, "arena_h": arena_h,
+        }
+
+    def _get_baked_card(self, lay):
+        key = (lay["show_table_area"], lay["show_radar"], lay["show_score"])
+        cached = self._card_cache.get(key)
+        if cached is not None:
+            return cached
+        es = lay["es"]
+        cx0, cy0, cx1, cy1 = lay["card_x0"], lay["card_y0"], lay["card_x1"], lay["card_y1"]
+        ox = int(math.floor(cx0 - 4.0 * es))
+        oy = int(math.floor(cy0 - 4.0 * es))
+        ox1 = int(math.ceil(cx1 + 8.0 * es))
+        oy1 = int(math.ceil(cy1 + 10.0 * es))
+        buf = np.zeros((max(2, oy1 - oy), max(2, ox1 - ox), 4), dtype=np.float32)
+
+        # 1) 圆角渐变玻璃底 + 1px 外边框 + 顶部 1px 高光
+        _paint_rounded_rect_grad(buf, ox, oy, cx0, cy0, cx1, cy1, lay["card_radius"],
+                                 _HUD["card_bg_top"], 0.82, _HUD["card_bg"], 0.78)
+        _paint_rounded_rect_stroke(buf, ox, oy, cx0, cy0, cx1, cy1, lay["card_radius"],
+                                   max(1.0, 1.0 * es), _HUD["card_border"], 0.28)
+        _paint_segment_premul(buf, ox, oy, cx0 + lay["card_radius"], cy0 + 1.0 * es,
+                              cx1 - lay["card_radius"], cy0 + 1.0 * es,
+                              max(0.9, 1.0 * es), _HUD["card_highlight"], 0.15, round_cap=False)
+
+        if lay["show_table_area"]:
+            top_bar_h = lay["score_h"] if lay["show_score"] else 0.0
+            ax0 = cx0 + lay["card_pad_x"]
+            ay0 = cy0 + lay["card_pad_y"] + top_bar_h
+            ax1 = ax0 + lay["arena_w"]
+            ay1 = ay0 + lay["arena_h"]
+            tx0 = ax0 + lay["pad_x"]
+            ty0 = ay0 + lay["pad_y"]
+            tx1 = tx0 + lay["tbl_w"]
+            ty1 = ty0 + lay["tbl_h"]
+            mid_y = 0.5 * (ty0 + ty1)
+            mid_x = 0.5 * (tx0 + tx1)
+
+            # 2) 雷达外扩沙盘 + 球网左右淡青短刻度
+            if lay["show_radar"]:
+                _paint_rounded_rect_grad(buf, ox, oy, ax0, ay0, ax1, ay1, 7.0 * es,
+                                         _HUD["apron"], 0.62, _HUD["apron"], 0.62)
+                _paint_rounded_rect_stroke(buf, ox, oy, ax0, ay0, ax1, ay1, 7.0 * es,
+                                           max(0.8, 0.9 * es), _HUD["divider"], 0.18)
+                tick_w = 8.0 * es
+                _paint_segment_premul(buf, ox, oy, tx0 - 6.0 * es - tick_w, mid_y, tx0 - 6.0 * es, mid_y,
+                                      max(1.0, 1.1 * es), _HUD["net_core"], 0.40, round_cap=True)
+                _paint_segment_premul(buf, ox, oy, tx1 + 6.0 * es, mid_y, tx1 + 6.0 * es + tick_w, mid_y,
+                                      max(1.0, 1.1 * es), _HUD["net_core"], 0.40, round_cap=True)
+
+            # 3) 球台 2 层柔和偏移暗色外投影
+            _paint_rounded_rect_grad(buf, ox, oy, tx0 + 2.0 * es, ty0 + 4.0 * es,
+                                     tx1 + 5.0 * es, ty1 + 7.0 * es, 3.0 * es,
+                                     _HUD["table_shadow"], 0.24, _HUD["table_shadow"], 0.24)
+            _paint_rounded_rect_grad(buf, ox, oy, tx0 + 1.0 * es, ty0 + 2.0 * es,
+                                     tx1 + 2.5 * es, ty1 + 3.5 * es, 2.0 * es,
+                                     _HUD["table_shadow"], 0.42, _HUD["table_shadow"], 0.42)
+
+            # 4) 球台深翡翠竖向渐变台面
+            _paint_rect_grad_premul(buf, ox, oy, tx0, ty0, tx1, ty1,
+                                    _HUD["table_top"], 0.90, _HUD["table_bot"], 0.90)
+
+            # 5) 淡中线 + 白边线 + 形象球网（外晕 + 亮青核心 + 虚线网眼 + 双白网柱）
+            lw_edge = max(1.4, 2.0 * es)
+            lw_mid = max(0.8, 1.0 * es)
+            _paint_segment_premul(buf, ox, oy, mid_x, ty0, mid_x, ty1, lw_mid,
+                                  _HUD["table_center"], 0.42, round_cap=False)
+            _paint_rounded_rect_stroke(buf, ox, oy, tx0, ty0, tx1, ty1, 1.0 * es, lw_edge,
+                                       _HUD["table_line"], 0.92)
+            net_ext = 5.0 * es
+            nx0, nx1 = tx0 - net_ext, tx1 + net_ext
+            _paint_segment_premul(buf, ox, oy, nx0, mid_y, nx1, mid_y,
+                                  max(3.2, 4.4 * es), _HUD["net_glow"], 0.28, round_cap=True)
+            _paint_segment_premul(buf, ox, oy, nx0, mid_y, nx1, mid_y,
+                                  max(1.4, 1.8 * es), _HUD["net_core"], 0.95, round_cap=True)
+            _paint_dashed_premul(buf, ox, oy, tx0 + 3.0 * es, mid_y, tx1 - 3.0 * es, mid_y,
+                                 max(0.9, 1.0 * es), 3.2 * es, 3.0 * es, _HUD["net_post"], 0.55)
+            post_r = max(1.8, 2.3 * es)
+            for npx in (nx0, nx1):
+                _paint_circle_premul(buf, ox, oy, npx, mid_y, post_r + 0.8 * es, _HUD["dot_outline"], 0.96)
+                _paint_circle_premul(buf, ox, oy, npx, mid_y, post_r, _HUD["net_post"], 0.95)
+
+        if lay["show_score"]:
+            row_x0 = cx0 + lay["card_pad_x"]
+            row_x1 = cx1 - lay["card_pad_x"]
+            lw_div = max(0.8, 1.0 * es)
+            if lay["show_table_area"]:
+                div_top_y = cy0 + lay["card_pad_y"] + lay["score_h"]
+                div_bot_y = cy1 - lay["card_pad_y"] - lay["score_h"]
+                _paint_segment_premul(buf, ox, oy, row_x0, div_top_y, row_x1, div_top_y,
+                                      lw_div, _HUD["divider"], 0.18, round_cap=False)
+                _paint_segment_premul(buf, ox, oy, row_x0, div_bot_y, row_x1, div_bot_y,
+                                      lw_div, _HUD["divider"], 0.18, round_cap=False)
+            else:
+                div_mid_y = cy0 + lay["card_pad_y"] + lay["score_h"] + 2.0 * es
+                _paint_segment_premul(buf, ox, oy, row_x0, div_mid_y, row_x1, div_mid_y,
+                                      lw_div, _HUD["divider"], 0.18, round_cap=False)
+            far_cy = cy0 + lay["card_pad_y"] + lay["score_h"] * 0.5
+            near_cy = (cy1 - lay["card_pad_y"] - lay["score_h"] * 0.5 if lay["show_table_area"]
+                       else cy0 + lay["card_pad_y"] + lay["score_h"] + 4.0 * es + lay["score_h"] * 0.5)
+            lbl_x = row_x0 + 3.5 * es + 6.5 * es
+            lbl_h = 10.5 * es
+            _paint_vec_text_premul(buf, ox, oy, lbl_x, far_cy - lbl_h * 0.5,
+                                   lbl_h, 0.135, "FAR", _HUD["text_muted"])
+            _paint_vec_text_premul(buf, ox, oy, lbl_x, near_cy - lbl_h * 0.5,
+                                   lbl_h, 0.135, "NEAR", _HUD["text_muted"])
+
+        pre_u8, inv_u8 = _premul_to_u8_pair(buf)
+        self._card_cache[key] = (ox, oy, pre_u8, inv_u8)
+        return self._card_cache[key]
+
+    def _to_uv(self, txy):
         if txy is None:
             return None
-        X, Y = float(txy[0]), float(txy[1])
-        if clamp_to_table:
-            _tol = 50.0
-            if not (-_tol <= X <= self._x_max + _tol and -_tol <= Y <= self._y_max + _tol):
-                return None
-            X = _clamp(X, 0.0, self._x_max)
-            Y = _clamp(Y, 0.0, self._y_max)
-        if radar:
-            px = int(round(self.rad_tx0 + X * self.rad_sx))
-            py = int(round(self.rad_ty0 + Y * self.rad_sy))
-            pad = 6
-            px = int(_clamp(px, self.rad_x0 + pad, self.rad_x0 + self.rad_w - pad))
-            py = int(_clamp(py, self.rad_y0 + pad, self.rad_y0 + self.rad_h - pad))
-            return px, py
-        return int(round(self.x0 + X * self.sx)), int(round(self.y0 + Y * self.sy))
-
-    def _draw_score(self, frame, text, x, y_center, color, fs, align="right"):
-        """在面板内绘制比分, 带黑色描边保证可读性。"""
-        th = max(1, int(round(1.8 * self.ui_scale)))
-        (tw, tht), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, fs, th)
-        px = int(x - tw) if align == "right" else int(x - tw * 0.5)
-        py = int(y_center + tht * 0.5)
-        cv2.putText(frame, text, (px, py), cv2.FONT_HERSHEY_SIMPLEX,
-                    fs, _HUD["panel_bg"], th + 2, cv2.LINE_AA)
-        cv2.putText(frame, text, (px, py), cv2.FONT_HERSHEY_SIMPLEX,
-                    fs, color, th, cv2.LINE_AA)
+        u = float(txy[0]) / self._x_max
+        v = float(txy[1]) / self._y_max
+        if not (math.isfinite(u) and math.isfinite(v)):
+            return None
+        return u, v
 
     def draw(self, frame, current_rally_points, show_landings=True,
              show_radar=False, frame_players=None,
              score_far=None, score_near=None):
-        """绘制迷你球台/雷达面板, 返回面板最底部像素 Y 坐标 (供下方连击面板排版对齐)。"""
-        us = self.ui_scale
-        if not show_radar:
-            x0, y0, tw, th = self.x0, self.y0, self.w, self.h
-            roi = frame[y0:y0 + th, x0:x0 + tw]
-            cv2.addWeighted(self._bg_classic, 0.64, roi, 0.36, 0, roi)
-            box_bottom = y0 + th
-            box_x0, box_w = x0, tw
-            header_txt = "TABLE"
-        else:
-            px0, py0, pw, ph = self.rad_x0, self.rad_y0, self.rad_w, self.rad_h
-            roi_ap = frame[py0:py0 + ph, px0:px0 + pw]
-            cv2.addWeighted(self._bg_apron, 0.68, roi_ap, 0.32, 0, roi_ap)
-            cv2.rectangle(frame, (px0, py0), (px0 + pw, py0 + ph), _HUD["panel_border"], 1, cv2.LINE_AA)
+        """绘制现代赛事战术玻璃卡, 返回卡片最底部像素 Y 坐标（无主卡片时返回 None）。"""
+        show_table_area = bool(show_landings or show_radar)
+        show_score = (score_far is not None or score_near is not None)
+        lay = self._compute_layout(show_table_area, bool(show_radar), show_score)
+        es = lay["es"]
+        self.last_card_w = lay["card_w"]
+        self.last_es = es
+        self.last_has_card = lay["has_main_card"]
 
-            x0, y0, tw, th = self.rad_tx0, self.rad_ty0, self.rad_tw, self.rad_th
-            roi_t = frame[y0:y0 + th, x0:x0 + tw]
-            cv2.addWeighted(self._bg_rad_tbl, 0.74, roi_t, 0.26, 0, roi_t)
-            # 比分留白区与球台之间的细分隔线
-            cv2.line(frame, (px0 + 6, y0 - 4), (px0 + pw - 6, y0 - 4),
-                     _HUD["line_soft"], 1, cv2.LINE_AA)
-            cv2.line(frame, (px0 + 6, y0 + th + 4), (px0 + pw - 6, y0 + th + 4),
-                     _HUD["line_soft"], 1, cv2.LINE_AA)
-            # 远近台分区辅助淡线
-            mid_ap_y = y0 + th // 2
-            cv2.line(frame, (px0 + 4, mid_ap_y), (x0 - 3, mid_ap_y), (95, 115, 140), 1, cv2.LINE_AA)
-            cv2.line(frame, (x0 + tw + 3, mid_ap_y), (px0 + pw - 4, mid_ap_y), (95, 115, 140), 1, cv2.LINE_AA)
-            box_bottom = py0 + ph
-            box_x0, box_w = px0, pw
-            header_txt = "RADAR"
-
-        # 绘制标准球台边线、中线与球网
-        cv2.rectangle(frame, (x0, y0), (x0 + tw, y0 + th), _HUD["line"], max(1, int(round(2 * us))))
-        midy = y0 + th // 2
-        cv2.line(frame, (x0, midy), (x0 + tw, midy), _HUD["line"], max(1, int(round(2 * us))))
-        dash_len = max(4, tw // 12)
-        for dx in range(0, tw, dash_len * 2):
-            xs = x0 + dx
-            xe = min(x0 + dx + dash_len, x0 + tw)
-            cv2.line(frame, (xs, midy), (xe, midy), _HUD["net"], 1)
-        midx = x0 + tw // 2
-        cv2.line(frame, (midx, y0), (midx, y0 + th), _HUD["line_soft"], 1)
-
-        f_sm = 0.30 * us
-        cv2.putText(frame, "FAR", (x0 + 3, y0 + int(12 * us)),
-                    cv2.FONT_HERSHEY_SIMPLEX, f_sm, _HUD["label"], 1, cv2.LINE_AA)
-        cv2.putText(frame, "NEAR", (x0 + 3, y0 + th - max(3, int(4 * us))),
-                    cv2.FONT_HERSHEY_SIMPLEX, f_sm, _HUD["label"], 1, cv2.LINE_AA)
-        if not show_radar:
-            cv2.putText(frame, "NET", (min(self.frame_w - 24, x0 + tw + 3), midy + 4),
-                        cv2.FONT_HERSHEY_SIMPLEX, f_sm, _HUD["net"], 1, cv2.LINE_AA)
-
-        # 战术雷达层: 球员跑动尾迹 + 击球至落点战术虚线 + 双方球员站位与朝向弧
-        mpts = []
-        last_lp = None
+        # 更新最新单板球速（供下方融合胶囊速度区使用）
+        last_sp = 0.0
         if show_landings and current_rally_points:
-            for lp in current_rally_points:
-                mp = self._map_table_pt(lp.get("table_xy"), radar=show_radar, clamp_to_table=True)
-                if mp:
-                    mpts.append(mp)
+            for lp in reversed(current_rally_points):
+                sp = lp.get("speed_kmh")
+                if sp is not None and float(sp) >= 3.0:
+                    last_sp = float(sp)
+                    break
+        self.last_speed_kmh = last_sp
+
+        if not lay["has_main_card"]:
+            return None
+
+        # 合成静态预烘焙玻璃卡底图（图层 1-5 + 静态 FAR/NEAR 标签，单次 OpenCV SIMD 混合）
+        ox, oy, pre_u8, inv_u8 = self._get_baked_card(lay)
+        _blend_u8_pair_roi(frame, ox, oy, pre_u8, inv_u8)
+
+        cx0, cy0, cx1, cy1 = lay["card_x0"], lay["card_y0"], lay["card_x1"], lay["card_y1"]
+        if show_table_area:
+            top_bar_h = lay["score_h"] if show_score else 0.0
+            ax0 = cx0 + lay["card_pad_x"]
+            ay0 = cy0 + lay["card_pad_y"] + top_bar_h
+            ax1 = ax0 + lay["arena_w"]
+            ay1 = ay0 + lay["arena_h"]
+            tx0 = ax0 + lay["pad_x"]
+            ty0 = ay0 + lay["pad_y"]
+            tbl_w, tbl_h = lay["tbl_w"], lay["tbl_h"]
+            mid_x = tx0 + 0.5 * tbl_w
+            mid_y = ty0 + 0.5 * tbl_h
+
+            def _uv_to_px(u, v, clamp_tbl=True):
+                if clamp_tbl:
+                    uc = _clamp(u, 0.0, 1.0)
+                    vc = _clamp(v, 0.0, 1.0)
+                    return tx0 + uc * tbl_w, ty0 + vc * tbl_h
+                uc = _clamp(u, -0.28, 1.28)
+                vc = _clamp(v, -0.18, 1.18)
+                safe = 4.0 * es
+                return (_clamp(tx0 + uc * tbl_w, ax0 + safe, ax1 - safe),
+                        _clamp(ty0 + vc * tbl_h, ay0 + safe, ay1 - safe))
+
+            mpts = []
+            last_lp = None
+            if show_landings and current_rally_points:
+                for lp in current_rally_points:
+                    uv = self._to_uv(lp.get("table_xy"))
+                    if uv is None:
+                        continue
+                    bu, bv = uv
+                    if not (-0.05 <= bu <= 1.05 and -0.05 <= bv <= 1.05):
+                        continue
+                    lpx, lpy = _uv_to_px(bu, bv, clamp_tbl=True)
+                    mpts.append((lpx, lpy, lp))
                     last_lp = lp
 
-        if show_radar:
-            slot_colors = {0: _HUD["player0"], 1: _HUD["player1"]}  # 玩家 0 暖金 / 玩家 1 冷青
-            cur_radar_pts = {}
-            if frame_players:
+            cur_radar = {}
+            if show_radar and frame_players:
                 for slot in (0, 1):
                     pinfo = frame_players.get(slot)
                     if pinfo and pinfo.get("table_xy") is not None:
-                        rpt = self._map_table_pt(pinfo["table_xy"], radar=True, clamp_to_table=False)
-                        if rpt is not None:
-                            self._breadcrumbs[slot].append(rpt)
-                            cur_radar_pts[slot] = (rpt, float(pinfo.get("facing_deg", 90.0 if slot == 0 else -90.0)))
+                        uv = self._to_uv(pinfo["table_xy"])
+                        if uv is not None:
+                            rpx, rpy = _uv_to_px(uv[0], uv[1], clamp_tbl=False)
+                            cur_radar[slot] = (rpx, rpy)
+                            tr = self._breadcrumbs[slot]
+                            if not tr or math.hypot(rpx - tr[-1][0], rpy - tr[-1][1]) >= 1.2 * es:
+                                tr.append((rpx, rpy))
 
-            # 绘制双方近期横向/前后跑动轨迹尾迹
-            for slot in (0, 1):
-                bc = list(self._breadcrumbs[slot])
-                if len(bc) >= 2:
-                    base_c = slot_colors[slot]
-                    for bi in range(1, len(bc)):
-                        u_b = bi / len(bc)
-                        c_b = _lerp_color(_HUD["apron"], base_c, 0.25 + 0.55 * u_b)
-                        cv2.line(frame, bc[bi - 1], bc[bi], c_b, max(1, int(round(1.5 * us))), cv2.LINE_AA)
+            rx0 = max(0, int(math.floor(ax0)))
+            ry0 = max(0, int(math.floor(ay0)))
+            rx1 = min(self.frame_w, int(math.ceil(ax1)))
+            ry1 = min(self.frame_h, int(math.ceil(ay1)))
+            arena_ok = (rx1 > rx0 and ry1 > ry0)
 
-            # 最新一板的「击球站位 → 台面落点」战术路线
-            if show_landings and last_lp is not None and mpts:
-                htxy = last_lp.get("hitter_table_xy")
-                if htxy is not None:
-                    hpt = self._map_table_pt(htxy, radar=True, clamp_to_table=False)
-                    if hpt is not None:
-                        cv2.line(frame, hpt, mpts[-1], _HUD["landing_line"], 1, cv2.LINE_AA)
+            def _lpt(px, py):
+                return (int(round((px - rx0) * 16.0)), int(round((py - ry0) * 16.0)))
 
-            # 绘制对阵双主球员圆点与朝向扇弧
-            pr_rad = max(4, int(round(5.5 * us)))
-            arc_rad = pr_rad + max(3, int(round(3.5 * us)))
-            for slot in (0, 1):
-                if slot in cur_radar_pts:
-                    rpt, fdeg = cur_radar_pts[slot]
-                elif self._breadcrumbs[slot]:
-                    rpt = self._breadcrumbs[slot][-1]
-                    fdeg = 90.0 if slot == 0 else -90.0
-                else:
-                    continue
-                col_p = slot_colors[slot]
-                cv2.ellipse(frame, rpt, (arc_rad, arc_rad), 0.0,
-                            fdeg - 42.0, fdeg + 42.0, col_p, max(1, int(round(1.6 * us))), cv2.LINE_AA)
-                cv2.circle(frame, rpt, pr_rad + 1, _HUD["panel_bg"], -1, cv2.LINE_AA)
-                cv2.circle(frame, rpt, pr_rad, col_p, -1, cv2.LINE_AA)
-                cv2.circle(frame, rpt, max(1, pr_rad // 3), _HUD["line"], -1, cv2.LINE_AA)
+            def _gpt(px, py):
+                return (int(round(px * 16.0)), int(round(py * 16.0)))
 
-        # 绘制落点连线与落点高亮
-        if show_landings and mpts:
-            for i in range(1, len(mpts)):
-                cv2.line(frame, mpts[i - 1], mpts[i], _HUD["landing_line"],
-                         max(1, int(round(1.2 * us))), cv2.LINE_AA)
-            r_old = max(3, int(round(4.8 * us)))
-            r_cur = max(5, int(round(6.8 * us)))
-            for i, mp in enumerate(mpts):
-                if i == len(mpts) - 1:
-                    cv2.circle(frame, mp, r_cur, _HUD["landing_new"], -1, cv2.LINE_AA)
-                    cv2.circle(frame, mp, r_cur + 1, _HUD["panel_bg"], 1, cv2.LINE_AA)
-                else:
-                    cv2.circle(frame, mp, r_old, _HUD["landing_old"], -1, cv2.LINE_AA)
-                    cv2.circle(frame, mp, r_old + 1, _HUD["panel_bg"], 1, cv2.LINE_AA)
+            def _r4(rad):
+                return max(1, int(round(rad * 16.0)))
 
-        # 迷你球台上/下比分: 上方 = FAR 半台, 下方 = NEAR 半台 (最后绘制, 避免被雷达点覆盖)
-        if score_far is not None or score_near is not None:
+            has_trail = show_radar and any(len(self._breadcrumbs[s]) >= 2 for s in (0, 1))
+            has_dash = (show_radar and show_landings and last_lp is not None
+                        and bool(mpts) and last_lp.get("hitter_table_xy") is not None)
+            has_lines = show_landings and len(mpts) >= 2
+            has_old_pts = show_landings and len(mpts) >= 2
+            has_cur_pt = show_landings and bool(mpts)
+
+            # 6a) 淡层批量混合（alpha=0.36）：球员尾迹后半段 + 历史落点连线 + 最新连线外晕 + 最新落点外晕
+            if arena_ok and (has_trail or has_lines or has_cur_pt):
+                arena_roi = frame[ry0:ry1, rx0:rx1]
+                roi_dim = arena_roi.copy()
+                if has_trail:
+                    for slot in (0, 1):
+                        tr = list(self._breadcrumbs[slot])
+                        n_tr = len(tr)
+                        if n_tr < 2:
+                            continue
+                        base_c = _HUD["far_accent"] if slot == 0 else _HUD["near_accent"]
+                        mid_bi = max(1, n_tr // 2)
+                        for bi in range(1, mid_bi + 1):
+                            t = bi / float(n_tr - 1)
+                            cv2.line(roi_dim, _lpt(tr[bi - 1][0], tr[bi - 1][1]),
+                                     _lpt(tr[bi][0], tr[bi][1]), base_c,
+                                     max(1, int(round((1.0 + 1.4 * t) * es))), cv2.LINE_AA, shift=4)
+                if has_lines:
+                    n_m = len(mpts)
+                    for i in range(1, n_m - 1):
+                        x0_l, y0_l = mpts[i - 1][0], mpts[i - 1][1]
+                        x1_l, y1_l = mpts[i][0], mpts[i][1]
+                        if math.hypot(x1_l - x0_l, y1_l - y0_l) < 1.0:
+                            continue
+                        t = i / float(max(1, n_m - 1))
+                        col = _lerp_color(_HUD["card_bg"], _HUD["landing_old"], 0.48 + 0.52 * t)
+                        cv2.line(roi_dim, _lpt(x0_l, y0_l), _lpt(x1_l, y1_l), col,
+                                 max(1, int(round((1.2 + 0.6 * t) * es))), cv2.LINE_AA, shift=4)
+                    x0_l, y0_l = mpts[-2][0], mpts[-2][1]
+                    x1_l, y1_l = mpts[-1][0], mpts[-1][1]
+                    if math.hypot(x1_l - x0_l, y1_l - y0_l) >= 1.0:
+                        cv2.line(roi_dim, _lpt(x0_l, y0_l), _lpt(x1_l, y1_l),
+                                 _HUD["landing_line"], max(2, int(round(4.4 * es))), cv2.LINE_AA, shift=4)
+                if has_cur_pt:
+                    cv2.circle(roi_dim, _lpt(mpts[-1][0], mpts[-1][1]), _r4(9.0 * es),
+                               _HUD["landing_line"], -1, cv2.LINE_AA, shift=4)
+                cv2.addWeighted(roi_dim, 0.36, arena_roi, 0.64, 0, arena_roi)
+
+            # 6b/7/8) 亮层批量混合（alpha=0.78）：尾迹前半段 + 击球站位虚线 + 最新连线核心 + 历史落点
+            if arena_ok and (has_trail or has_dash or has_lines or has_old_pts):
+                arena_roi = frame[ry0:ry1, rx0:rx1]
+                roi_br = arena_roi.copy()
+                if has_trail:
+                    for slot in (0, 1):
+                        tr = list(self._breadcrumbs[slot])
+                        n_tr = len(tr)
+                        if n_tr < 2:
+                            continue
+                        base_c = _HUD["far_accent"] if slot == 0 else _HUD["near_accent"]
+                        mid_bi = max(1, n_tr // 2)
+                        for bi in range(mid_bi + 1, n_tr):
+                            t = bi / float(n_tr - 1)
+                            cv2.line(roi_br, _lpt(tr[bi - 1][0], tr[bi - 1][1]),
+                                     _lpt(tr[bi][0], tr[bi][1]), base_c,
+                                     max(1, int(round((1.2 + 1.8 * t) * es))), cv2.LINE_AA, shift=4)
+                if has_dash:
+                    htxy = last_lp.get("hitter_table_xy")
+                    huv = self._to_uv(htxy)
+                    if huv is not None:
+                        hx, hy = _uv_to_px(huv[0], huv[1], clamp_tbl=False)
+                        hslot = last_lp.get("hitter_side")
+                        if hslot not in (0, 1):
+                            half = last_lp.get("half")
+                            if half == "FAR":
+                                hslot = 1
+                            elif half == "NEAR":
+                                hslot = 0
+                            else:
+                                hslot = 0 if float(htxy[1]) < self._y_max * 0.5 else 1
+                        hc = _HUD["far_accent"] if hslot == 0 else _HUD["near_accent"]
+                        dx, dy = mpts[-1][0] - hx, mpts[-1][1] - hy
+                        dlen = math.hypot(dx, dy)
+                        if dlen >= 0.5:
+                            ux, uy = dx / dlen, dy / dlen
+                            dash_l, gap_l = 5.0 * es, 4.0 * es
+                            step_l = max(2.0, dash_l + gap_l)
+                            lw_d = max(1, int(round(1.5 * es)))
+                            d = 0.0
+                            while d < dlen:
+                                d2 = min(dlen, d + dash_l)
+                                cv2.line(roi_br, _lpt(hx + ux * d, hy + uy * d),
+                                         _lpt(hx + ux * d2, hy + uy * d2),
+                                         hc, lw_d, cv2.LINE_AA, shift=4)
+                                d += step_l
+                if has_lines:
+                    x0_l, y0_l = mpts[-2][0], mpts[-2][1]
+                    x1_l, y1_l = mpts[-1][0], mpts[-1][1]
+                    if math.hypot(x1_l - x0_l, y1_l - y0_l) >= 1.0:
+                        for k in range(3):
+                            t0_s, t1_s = k / 3.0, (k + 1) / 3.0
+                            sx0, sy0 = _lerp(x0_l, x1_l, t0_s), _lerp(y0_l, y1_l, t0_s)
+                            sx1, sy1 = _lerp(x0_l, x1_l, t1_s), _lerp(y0_l, y1_l, t1_s)
+                            scol = _lerp_color(_HUD["landing_line"], _HUD["landing_new_core"], 0.5 * (t0_s + t1_s))
+                            cv2.line(roi_br, _lpt(sx0, sy0), _lpt(sx1, sy1),
+                                     scol, max(1, int(round((2.0 + 0.4 * t1_s) * es))), cv2.LINE_AA, shift=4)
+                if has_old_pts:
+                    n_m = len(mpts)
+                    for i in range(n_m - 1):
+                        t = (i / float(n_m - 2)) if n_m > 2 else 1.0
+                        col_old = _lerp_color(_HUD["card_bg"], _HUD["landing_old"], 0.65 + 0.35 * t)
+                        pt_l = _lpt(mpts[i][0], mpts[i][1])
+                        cv2.circle(roi_br, pt_l, _r4(5.2 * es), _HUD["dot_outline"], -1, cv2.LINE_AA, shift=4)
+                        cv2.circle(roi_br, pt_l, _r4(4.0 * es), col_old, -1, cv2.LINE_AA, shift=4)
+                cv2.addWeighted(roi_br, 0.78, arena_roi, 0.22, 0, arena_roi)
+
+            # 8b) 终端方向箭头
+            if has_lines:
+                x0_l, y0_l = mpts[-2][0], mpts[-2][1]
+                x1_l, y1_l = mpts[-1][0], mpts[-1][1]
+                seg_len = math.hypot(x1_l - x0_l, y1_l - y0_l)
+                if seg_len > 14.0 * es:
+                    ux = (x1_l - x0_l) / seg_len
+                    uy = (y1_l - y0_l) / seg_len
+                    nx, ny = -uy, ux
+                    tip = _gpt(x1_l - ux * 6.5 * es, y1_l - uy * 6.5 * es)
+                    bx, by = x1_l - ux * 13.5 * es, y1_l - uy * 13.5 * es
+                    hw_a = 3.6 * es
+                    tri_pts = np.array([tip, _gpt(bx + nx * hw_a, by + ny * hw_a),
+                                        _gpt(bx - nx * hw_a, by - ny * hw_a)], dtype=np.int32)
+                    cv2.fillConvexPoly(frame, tri_pts, _HUD["landing_new_core"], cv2.LINE_AA, shift=4)
+
+            # 9) 球员定位图标：±38° 光锥 Sprite + 深描边圆 + 主色圆 + 冰白核心
             if show_radar:
-                sc_fs = 1.05 * us
-                cx = px0 + pw * 0.5
-                if score_far is not None:
-                    self._draw_score(frame, str(score_far), cx, (py0 + y0) * 0.5,
-                                     _HUD["score_far"], sc_fs, align="center")
-                if score_near is not None:
-                    self._draw_score(frame, str(score_near), cx,
-                                     (y0 + th + py0 + ph) * 0.5,
-                                     _HUD["score_near"], sc_fs, align="center")
-            else:
-                sc_fs = 0.62 * us
-                if score_far is not None:
-                    self._draw_score(frame, str(score_far), x0 + tw - 3,
-                                     y0 + max(10, int(14 * us)), _HUD["score_far"], sc_fs)
-                if score_near is not None:
-                    self._draw_score(frame, str(score_near), x0 + tw - 3,
-                                     y0 + th - max(9, int(12 * us)), _HUD["score_near"], sc_fs)
+                cone_ang = math.radians(38.0)
+                cone_r = 16.0 * es
+                for slot in (0, 1):
+                    if slot in cur_radar:
+                        rpx, rpy = cur_radar[slot]
+                    elif self._breadcrumbs[slot]:
+                        rpx, rpy = self._breadcrumbs[slot][-1]
+                    else:
+                        continue
+                    pc = _HUD["far_accent"] if slot == 0 else _HUD["near_accent"]
+                    ang = math.atan2(mid_y - rpy, mid_x - rpx)
+                    _draw_cone_sprite(frame, rpx, rpy, 3.0 * es, cone_r, ang, cone_ang, slot, es, pc, 0.42)
+                    pg = _gpt(rpx, rpy)
+                    cv2.circle(frame, pg, _r4(6.2 * es), _HUD["dot_outline"], -1, cv2.LINE_AA, shift=4)
+                    cv2.circle(frame, pg, _r4(5.0 * es), pc, -1, cv2.LINE_AA, shift=4)
+                    cv2.circle(frame, pg, _r4(1.9 * es), _HUD["landing_new_core"], -1, cv2.LINE_AA, shift=4)
 
-        hdr_scale = 0.38 * us
-        if show_radar:
-            hdr_x = px0 + max(4, int(5 * us))
-            hdr_y = py0 + int(15 * us)
-        else:
-            hdr_x = box_x0
-            hdr_y = max(int(12 * us), self.y0 - max(4, int(5 * us)))
-            (hdr_tw, hdr_th), _ = cv2.getTextSize(
-                header_txt, cv2.FONT_HERSHEY_SIMPLEX, hdr_scale, 1)
-            cv2.rectangle(frame, (hdr_x - 3, hdr_y - hdr_th - 3),
-                          (hdr_x + hdr_tw + 3, hdr_y + 3), _HUD["panel_bg"], -1)
-        cv2.putText(frame, header_txt, (hdr_x, hdr_y),
-                    cv2.FONT_HERSHEY_SIMPLEX, hdr_scale, _HUD["header"], 1, cv2.LINE_AA)
+            # 10) 最新台面落点（0.35s 扩散涟漪 + 3 层高亮核心）
+            if show_landings and mpts:
+                cpx, cpy, clp = mpts[-1]
+                r_key = (clp.get("frame"), round(cpx), round(cpy))
+                if r_key != self._ripple_key:
+                    self._ripple_key = r_key
+                    self._ripple_age = 0
+                ripple_dur = max(4, int(round(0.35 * self.fps)))
+                if 0 <= self._ripple_age <= ripple_dur:
+                    rt = self._ripple_age / float(ripple_dur)
+                    r_rip = (6.0 + 13.0 * rt) * es
+                    a_rip = 0.85 * (1.0 - rt)
+                    r_pad = int(math.ceil(r_rip + 4.0))
+                    rx0_r = max(0, int(round(cpx)) - r_pad)
+                    ry0_r = max(0, int(round(cpy)) - r_pad)
+                    rx1_r = min(self.frame_w, int(round(cpx)) + r_pad + 1)
+                    ry1_r = min(self.frame_h, int(round(cpy)) + r_pad + 1)
+                    if rx1_r > rx0_r and ry1_r > ry0_r and a_rip > 0.02:
+                        dst_r = frame[ry0_r:ry1_r, rx0_r:rx1_r]
+                        ov_r = dst_r.copy()
+                        cv2.circle(ov_r, (int(round((cpx - rx0_r) * 16.0)), int(round((cpy - ry0_r) * 16.0))),
+                                   _r4(max(0.8, r_rip - 0.8 * es)), _HUD["landing_line"],
+                                   max(1, int(round(1.6 * es))), cv2.LINE_AA, shift=4)
+                        cv2.addWeighted(ov_r, a_rip, dst_r, 1.0 - a_rip, 0, dst_r)
+                    self._ripple_age += 1
+                cg = _gpt(cpx, cpy)
+                cv2.circle(frame, cg, _r4(6.8 * es), _HUD["dot_outline"], -1, cv2.LINE_AA, shift=4)
+                cv2.circle(frame, cg, _r4(5.6 * es), _HUD["landing_line"], -1, cv2.LINE_AA, shift=4)
+                cv2.circle(frame, cg, _r4(2.6 * es), _HUD["landing_new_core"], -1, cv2.LINE_AA, shift=4)
+            elif show_landings:
+                self._ripple_key = None
+                self._ripple_age = -1
 
-        cur_bottom = box_bottom
-        if show_landings and current_rally_points:
-            spd = current_rally_points[-1].get("speed_kmh")
-            if spd:
-                speed_text = f"{spd:.0f} km/h"
-                sp_fs = 0.48 * us
-                sp_th = max(1, int(round(1.8 * us)))
-                (tw_s, th_s), _ = cv2.getTextSize(speed_text, cv2.FONT_HERSHEY_SIMPLEX, sp_fs, sp_th)
-                sx_t = box_x0 + box_w - tw_s - 2
-                sy_t = box_bottom + th_s + max(4, int(5 * us))
-                cv2.putText(frame, speed_text, (sx_t, sy_t),
-                            cv2.FONT_HERSHEY_SIMPLEX, sp_fs, _HUD["panel_bg"], sp_th + 2, cv2.LINE_AA)
-                cv2.putText(frame, speed_text, (sx_t, sy_t),
-                            cv2.FONT_HERSHEY_SIMPLEX, sp_fs, _HUD["speed"], sp_th, cv2.LINE_AA)
-                cur_bottom = sy_t + max(2, int(3 * us))
-        return cur_bottom
+        # 11) 顶部 FAR / 底部 NEAR 比分带（静态标签已在底图，仅画竖光条 + 右对齐数字 Sprite）
+        if show_score:
+            f_val = int(score_far or 0)
+            n_val = int(score_near or 0)
+            pulse_dur = max(4, int(round(0.25 * self.fps)))
+            if self._prev_score_far is not None and f_val > self._prev_score_far:
+                self._far_pulse = pulse_dur
+            if self._prev_score_near is not None and n_val > self._prev_score_near:
+                self._near_pulse = pulse_dur
+            self._prev_score_far = f_val
+            self._prev_score_near = n_val
+
+            def _pulse_boost(attr):
+                pf = getattr(self, attr)
+                if pf <= 0:
+                    return 1.0
+                t = pf / float(pulse_dur)
+                setattr(self, attr, pf - 1)
+                return 1.0 + 0.18 * math.sin(t * math.pi)
+
+            far_boost = _pulse_boost("_far_pulse")
+            near_boost = _pulse_boost("_near_pulse")
+            row_x0 = cx0 + lay["card_pad_x"]
+            row_x1 = cx1 - lay["card_pad_x"]
+            far_cy = cy0 + lay["card_pad_y"] + lay["score_h"] * 0.5
+            near_cy = (cy1 - lay["card_pad_y"] - lay["score_h"] * 0.5 if show_table_area
+                       else cy0 + lay["card_pad_y"] + lay["score_h"] + 4.0 * es + lay["score_h"] * 0.5)
+
+            for val, cy, acc, boost in (
+                (f_val, far_cy, _HUD["far_accent"], far_boost),
+                (n_val, near_cy, _HUD["near_accent"], near_boost),
+            ):
+                bar_w = 3.5 * es
+                bar_h = 18.0 * es * (1.0 + 0.12 * (boost - 1.0) / 0.18)
+                delta = (boost - 1.0) * 1.2 * 255.0
+                bar_c = (int(min(255, acc[0] + delta)), int(min(255, acc[1] + delta)), int(min(255, acc[2] + delta)))
+                bx_s4 = int(round((row_x0 + bar_w * 0.5) * 16.0))
+                by0_s4 = int(round((cy - bar_h * 0.5 + bar_w * 0.5) * 16.0))
+                by1_s4 = int(round((cy + bar_h * 0.5 - bar_w * 0.5) * 16.0))
+                cv2.line(frame, (bx_s4, by0_s4), (bx_s4, by1_s4), bar_c,
+                         max(1, int(round(bar_w))), cv2.LINE_AA, shift=4)
+                s_txt = str(val)
+                num_h = 21.0 * es * boost
+                num_w = _measure_vec_text(s_txt, num_h)
+                _draw_vec_text(frame, row_x1 - num_w, cy - num_h * 0.5,
+                               num_h, 0.148, s_txt, _HUD["text_main"])
+
+        return int(round(cy1))
 
 
 class RallyCounterBadge:
-    """右上角极简回合连击板数 (SHOTS) 与回合峰值球速 (PEAK km/h) 面板。"""
+    """右上角等宽融合数据胶囊（整卡预烘焙缓存 + OpenCV SIMD 混合）。"""
     def __init__(self, frame_w, frame_h, fps):
-        self.frame_w = frame_w
-        self.frame_h = frame_h
-        self.ui_scale = _clamp(frame_h / 1080.0, 0.60, 2.2)
-        self.margin = max(8, int(frame_w * 0.015))
-        self.pop_max = max(3, int(round(fps * 0.14)))
+        self.frame_w = int(frame_w)
+        self.frame_h = int(frame_h)
+        self.fps = max(1.0, float(fps))
+        self.ui_scale = _clamp(frame_h / 1080.0, 0.55, 2.2)
+        self.margin_x = max(12.0, round(frame_w * 0.016))
+        self.margin_y = max(12.0, round(frame_h * 0.022))
+        self.pop_max = max(3, int(round(self.fps * 0.14)))
         self._last_count = 0
         self._pop_t = 0
+        self._cap_cache = {}
 
     def reset(self):
         self._last_count = 0
         self._pop_t = 0
 
-    def draw(self, frame, shot_count, peak_kmh=0.0, anchor_y=None):
-        if shot_count < 2:
-            self._last_count = shot_count
-            return
-        if shot_count > self._last_count:
-            self._pop_t = self.pop_max
-        self._last_count = shot_count
+    def draw(self, frame, shot_count, peak_kmh=0.0, anchor_y=None,
+             last_speed_kmh=None, card_w=None, es=None,
+             show_shots=True, show_speed=False, show_peak=True):
+        shots = int(shot_count or 0)
+        spd = float(last_speed_kmh or 0.0)
+        pk = float(peak_kmh or 0.0)
 
-        us = self.ui_scale
-        pop_boost = 1.0 + 0.16 * (self._pop_t / max(1, self.pop_max))
+        eff_show_shots = bool(show_shots and shots >= 2)
+        eff_show_speed = bool(show_speed and spd >= 3.0)
+        eff_show_peak = bool(show_peak and pk >= 15.0)
+        if not (eff_show_shots or eff_show_speed or eff_show_peak):
+            self._last_count = shots
+            return
+
+        if eff_show_shots and shots > self._last_count:
+            self._pop_t = self.pop_max
+        self._last_count = shots
+        cur_pop = self._pop_t
+        pop_boost = 1.0 + 0.16 * (cur_pop / float(max(1, self.pop_max)))
         if self._pop_t > 0:
             self._pop_t -= 1
 
-        is_long = (shot_count >= 8)
-        num_col = _HUD["badge_aqua"] if is_long else _HUD["badge_gold"]
-        lbl_txt = "SHOTS"
-        num_txt = str(int(shot_count))
-        fs_num = 0.62 * us * pop_boost
-        fs_lbl = 0.36 * us
-        th_num = max(1, int(round(2.0 * us)))
-        (nw, nh), _ = cv2.getTextSize(num_txt, cv2.FONT_HERSHEY_SIMPLEX, fs_num, th_num)
-        (lw, lh), _ = cv2.getTextSize(lbl_txt, cv2.FONT_HERSHEY_SIMPLEX, fs_lbl, 1)
+        us = self.ui_scale
+        if card_w is None or es is None:
+            cw = min(210.0 * us, self.frame_w * 0.34)
+            cs = min(1.0, cw / max(1.0, 210.0 * us))
+            es = us * cs
+        else:
+            cw = float(card_w)
+            es = float(es)
 
-        peak_txt = f"PEAK {peak_kmh:.0f} km/h" if (peak_kmh and peak_kmh >= 15.0) else ""
-        fs_pk = 0.34 * us
-        (pw_t, ph_t), _ = (cv2.getTextSize(peak_txt, cv2.FONT_HERSHEY_SIMPLEX, fs_pk, 1)
-                           if peak_txt else ((0, 0), 0))
-
-        pad_x = max(8, int(round(10 * us)))
-        pad_y = max(5, int(round(6 * us)))
-        gap_x = max(6, int(round(7 * us)))
-        row1_w = lw + gap_x + nw
-        box_w = max(row1_w, pw_t) + 2 * pad_x
-        row1_h = max(nh, lh)
-        box_h = row1_h + (ph_t + max(4, int(5 * us)) if peak_txt else 0) + 2 * pad_y
-
-        x1 = self.frame_w - self.margin
-        x0 = max(2, x1 - box_w)
-        y0 = (anchor_y + max(6, int(round(7 * us)))) if anchor_y is not None else self.margin
-        y1 = min(self.frame_h - 2, y0 + box_h)
-        if y1 - y0 < 12 or x1 - x0 < 20:
+        cap_x1 = self.frame_w - self.margin_x
+        cap_x0 = max(2.0, cap_x1 - cw)
+        cap_gap = 8.0 * es
+        cap_y0 = (float(anchor_y) + cap_gap) if anchor_y is not None else self.margin_y
+        cap_pad_x = 10.0 * es
+        cap_pad_y = 7.0 * es
+        main_row_h = (36.0 * es) if (eff_show_shots or eff_show_speed) else 0.0
+        bar_row_h = (6.0 * es) if eff_show_speed else 0.0
+        peak_row_h = (22.0 * es) if eff_show_peak else 0.0
+        cap_h = cap_pad_y * 2.0 + main_row_h + bar_row_h + peak_row_h
+        cap_y1 = min(self.frame_h - 4.0, cap_y0 + cap_h)
+        if cap_y1 - cap_y0 < 14.0 or cap_x1 - cap_x0 < 30.0:
             return
 
-        roi = frame[y0:y1, x0:x1]
-        bg = np.full_like(roi, _HUD["badge_bg"])
-        cv2.addWeighted(bg, 0.68, roi, 0.32, 0, roi)
-        b_col = _HUD["badge_aqua"] if is_long else _HUD["badge_border"]
-        cv2.rectangle(frame, (x0, y0), (x1 - 1, y1 - 1), b_col, 1, cv2.LINE_AA)
+        spd_q = int(round(spd)) if eff_show_speed else 0
+        pk_q = int(round(pk)) if eff_show_peak else 0
+        sh_q = shots if eff_show_shots else 0
+        key = (round(cap_x0, 1), round(cap_y0, 1), round(cw, 1), round(es, 2),
+               eff_show_shots, eff_show_speed, eff_show_peak, sh_q, spd_q, pk_q, cur_pop)
+        cached = self._cap_cache.get(key)
+        if cached is None:
+            cap_r = 9.0 * es
+            long_rally = bool(eff_show_shots and shots >= 8)
+            ox = int(math.floor(cap_x0 - 3.0 * es))
+            oy = int(math.floor(cap_y0 - 3.0 * es))
+            ox1 = int(math.ceil(cap_x1 + 3.0 * es))
+            oy1 = int(math.ceil(cap_y1 + 3.0 * es))
+            buf = np.zeros((max(2, oy1 - oy), max(2, ox1 - ox), 4), dtype=np.float32)
 
-        base_y1 = y0 + pad_y + row1_h
-        lx = x1 - pad_x - nw - gap_x - lw
-        nx = x1 - pad_x - nw
-        cv2.putText(frame, lbl_txt, (lx, base_y1 - max(1, (row1_h - lh) // 3)),
-                    cv2.FONT_HERSHEY_SIMPLEX, fs_lbl, _HUD["badge_label"], 1, cv2.LINE_AA)
-        cv2.putText(frame, num_txt, (nx, base_y1),
-                    cv2.FONT_HERSHEY_SIMPLEX, fs_num, num_col, th_num, cv2.LINE_AA)
+            _paint_rounded_rect_grad(buf, ox, oy, cap_x0, cap_y0, cap_x1, cap_y1, cap_r,
+                                     _HUD["card_bg_top"], 0.82, _HUD["card_bg"], 0.78)
+            b_col = _HUD["near_accent"] if long_rally else _HUD["card_border"]
+            b_alpha = 0.55 if long_rally else 0.28
+            _paint_rounded_rect_stroke(buf, ox, oy, cap_x0, cap_y0, cap_x1, cap_y1, cap_r,
+                                       max(1.0, 1.0 * es), b_col, b_alpha)
+            _paint_segment_premul(buf, ox, oy, cap_x0 + cap_r, cap_y0 + 1.0 * es,
+                                  cap_x1 - cap_r, cap_y0 + 1.0 * es,
+                                  max(0.9, 1.0 * es), _HUD["card_highlight"], 0.15, round_cap=False)
 
-        if peak_txt:
-            py_pk = y1 - pad_y
-            px_pk = x1 - pad_x - pw_t
-            cv2.putText(frame, peak_txt, (px_pk, py_pk),
-                        cv2.FONT_HERSHEY_SIMPLEX, fs_pk, _HUD["badge_peak"], 1, cv2.LINE_AA)
+            in_x0 = cap_x0 + cap_pad_x
+            in_x1 = cap_x1 - cap_pad_x
+            cur_y = cap_y0 + cap_pad_y
+            sp_norm = _clamp(spd / 110.0, 0.08, 1.0)
+            c_sp = speed_to_color(sp_norm) if eff_show_speed else _HUD["near_accent"]
+
+            if eff_show_shots or eff_show_speed:
+                row_cy = cur_y + main_row_h * 0.5
+                bar_w = 3.5 * es
+                bar_h = 20.0 * es
+                if eff_show_shots and eff_show_speed:
+                    mid_div_x = cap_x0 + (cap_x1 - cap_x0) * 0.48
+                    s_bar_c = _HUD["near_accent"] if long_rally else _HUD["far_accent"]
+                    _paint_segment_premul(buf, ox, oy, in_x0 + bar_w * 0.5, row_cy - bar_h * 0.5 + bar_w * 0.5,
+                                          in_x0 + bar_w * 0.5, row_cy + bar_h * 0.5 - bar_w * 0.5,
+                                          bar_w, s_bar_c, 1.0, round_cap=True)
+                    lbl_h = 8.5 * es
+                    _paint_vec_text_premul(buf, ox, oy, in_x0 + bar_w + 5.5 * es, row_cy - lbl_h * 0.5,
+                                           lbl_h, 0.135, "SHOTS", _HUD["text_muted"])
+                    sh_txt = str(shots)
+                    sh_h = 18.0 * es * pop_boost
+                    sh_w = _measure_vec_text(sh_txt, sh_h)
+                    _paint_vec_text_premul(buf, ox, oy, mid_div_x - 7.0 * es - sh_w, row_cy - sh_h * 0.5,
+                                           sh_h, 0.148, sh_txt, s_bar_c)
+
+                    lw_div = max(0.8, 1.0 * es)
+                    _paint_segment_premul(buf, ox, oy, mid_div_x, cur_y + 5.0 * es,
+                                          mid_div_x, cur_y + main_row_h - 5.0 * es,
+                                          lw_div, _HUD["divider"], 0.18, round_cap=False)
+
+                    sp_txt = str(spd_q)
+                    unit_h = 8.2 * es
+                    unit_w = _measure_vec_text("KM/H", unit_h)
+                    sp_h = 18.0 * es
+                    sp_w = _measure_vec_text(sp_txt, sp_h)
+                    avail_r = (in_x1 - (mid_div_x + 7.0 * es)) - unit_w - 3.5 * es
+                    if sp_w > avail_r and avail_r > 8.0:
+                        shrink = avail_r / sp_w
+                        sp_h *= shrink
+                        sp_w *= shrink
+                    _paint_vec_text_premul(buf, ox, oy, in_x1 - unit_w, row_cy + sp_h * 0.5 - unit_h,
+                                           unit_h, 0.135, "KM/H", _HUD["text_muted"])
+                    _paint_vec_text_premul(buf, ox, oy, in_x1 - unit_w - 3.5 * es - sp_w, row_cy - sp_h * 0.5,
+                                           sp_h, 0.148, sp_txt, _HUD["text_main"])
+                elif eff_show_shots:
+                    s_bar_c = _HUD["near_accent"] if long_rally else _HUD["far_accent"]
+                    _paint_segment_premul(buf, ox, oy, in_x0 + bar_w * 0.5, row_cy - bar_h * 0.5 + bar_w * 0.5,
+                                          in_x0 + bar_w * 0.5, row_cy + bar_h * 0.5 - bar_w * 0.5,
+                                          bar_w, s_bar_c, 1.0, round_cap=True)
+                    lbl_h = 10.5 * es
+                    _paint_vec_text_premul(buf, ox, oy, in_x0 + bar_w + 6.5 * es, row_cy - lbl_h * 0.5,
+                                           lbl_h, 0.135, "SHOTS", _HUD["text_muted"])
+                    sh_txt = str(shots)
+                    sh_h = 21.0 * es * pop_boost
+                    sh_w = _measure_vec_text(sh_txt, sh_h)
+                    _paint_vec_text_premul(buf, ox, oy, in_x1 - sh_w, row_cy - sh_h * 0.5,
+                                           sh_h, 0.148, sh_txt, s_bar_c)
+                else:
+                    _paint_segment_premul(buf, ox, oy, in_x0 + bar_w * 0.5, row_cy - bar_h * 0.5 + bar_w * 0.5,
+                                          in_x0 + bar_w * 0.5, row_cy + bar_h * 0.5 - bar_w * 0.5,
+                                          bar_w, c_sp, 0.96, round_cap=True)
+                    lbl_h = 10.0 * es
+                    _paint_vec_text_premul(buf, ox, oy, in_x0 + bar_w + 6.5 * es, row_cy - lbl_h * 0.5,
+                                           lbl_h, 0.135, "SPEED", _HUD["text_muted"])
+                    sp_txt = str(spd_q)
+                    unit_h = 9.0 * es
+                    unit_w = _measure_vec_text("KM/H", unit_h)
+                    sp_h = 20.0 * es
+                    sp_w = _measure_vec_text(sp_txt, sp_h)
+                    _paint_vec_text_premul(buf, ox, oy, in_x1 - unit_w, row_cy + sp_h * 0.5 - unit_h,
+                                           unit_h, 0.135, "KM/H", _HUD["text_muted"])
+                    _paint_vec_text_premul(buf, ox, oy, in_x1 - unit_w - 4.0 * es - sp_w, row_cy - sp_h * 0.5,
+                                           sp_h, 0.148, sp_txt, _HUD["text_main"])
+                cur_y += main_row_h
+
+            if eff_show_speed:
+                bar_h_px = 3.0 * es
+                bar_y0 = cur_y + 1.0 * es
+                bar_y1 = bar_y0 + bar_h_px
+                _paint_rounded_rect_grad(buf, ox, oy, in_x0, bar_y0, in_x1, bar_y1,
+                                         bar_h_px * 0.5, _HUD["slot_bg"], 0.80, _HUD["slot_bg"], 0.80)
+                fill_x1 = in_x0 + (in_x1 - in_x0) * sp_norm
+                if fill_x1 > in_x0 + bar_h_px:
+                    _paint_rounded_rect_grad(buf, ox, oy, in_x0, bar_y0, fill_x1, bar_y1,
+                                             bar_h_px * 0.5, c_sp, 0.96, c_sp, 0.96)
+                cur_y += bar_row_h
+
+            if eff_show_peak:
+                if eff_show_shots or eff_show_speed:
+                    lw_div = max(0.8, 1.0 * es)
+                    _paint_segment_premul(buf, ox, oy, in_x0, cur_y + 1.0 * es, in_x1, cur_y + 1.0 * es,
+                                          lw_div, _HUD["divider"], 0.18, round_cap=False)
+                p_cy = cur_y + peak_row_h * 0.5 + (1.0 * es if (eff_show_shots or eff_show_speed) else 0.0)
+                p_lbl_h = 9.0 * es
+                _paint_vec_text_premul(buf, ox, oy, in_x0, p_cy - p_lbl_h * 0.5, p_lbl_h, 0.135, "PEAK", _HUD["text_muted"])
+                pk_txt = f"{pk_q} KM/H"
+                p_val_h = 10.5 * es
+                p_val_w = _measure_vec_text(pk_txt, p_val_h)
+                _paint_vec_text_premul(buf, ox, oy, in_x1 - p_val_w, p_cy - p_val_h * 0.5,
+                                       p_val_h, 0.142, pk_txt, _HUD["text_main"])
+
+            pre_u8, inv_u8 = _premul_to_u8_pair(buf)
+            if len(self._cap_cache) >= 128:
+                self._cap_cache.clear()
+            cached = (ox, oy, pre_u8, inv_u8)
+            self._cap_cache[key] = cached
+
+        ox, oy, pre_u8, inv_u8 = cached
+        _blend_u8_pair_roi(frame, ox, oy, pre_u8, inv_u8)
 
 
 class ParticleSystem:
@@ -6462,7 +7845,7 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
         cap = cv2.VideoCapture(args.video)
         if not cap.isOpened():
             raise RuntimeError(f"无法打开视频: {args.video}")
-        mini = MiniTable(out_w, out_h)
+        mini = MiniTable(out_w, out_h, fps=fps)
         rally_badge = RallyCounterBadge(out_w, out_h, fps)
         particles = ParticleSystem(intensity=fx_intensity)
         hit_impacts = HitImpactRenderer(out_w, out_h, intensity=fx_intensity,
@@ -6711,7 +8094,7 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
                         lp_idx += 1
 
                     hud_bottom_y = None
-                    if use_mini_table or use_mini_radar:
+                    if use_mini_table or use_mini_radar or use_score:
                         if use_score:
                             score_far, score_near = _score_at_frame(f)
                         else:
@@ -6737,13 +8120,24 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
                                 cur_peak_kmh = sh_list[sg_shot_idx][1]
                             last_shot_frame = sh_list[sg_shot_idx][0]
                             sg_shot_idx += 1
-                        st_cur = ball_speed_table.get(f)
-                        if st_cur and st_cur.get("kmh") and cur_shot_count >= 1:
-                            if (f - last_shot_frame) <= badge_linger_frames:
-                                cur_peak_kmh = max(cur_peak_kmh, float(st_cur["kmh"]))
-                        if cur_shot_count >= 2 and (f - last_shot_frame) <= badge_linger_frames:
-                            rally_badge.draw(frame, cur_shot_count, peak_kmh=cur_peak_kmh,
-                                             anchor_y=hud_bottom_y)
+
+                    linger_ok = bool(use_rally_counter and shot_groups and (f - last_shot_frame) <= badge_linger_frames)
+                    eff_shots = cur_shot_count if linger_ok else 0
+                    eff_peak = cur_peak_kmh if linger_ok else 0.0
+                    eff_speed = mini.last_speed_kmh if (use_mini_table and cur_lp_so_far) else 0.0
+                    show_shots_flag = bool(use_rally_counter and eff_shots >= 2)
+                    show_speed_flag = bool(use_mini_table and eff_speed >= 3.0)
+                    show_peak_flag = bool(use_rally_counter and eff_peak >= 15.0)
+                    if show_shots_flag or show_speed_flag or show_peak_flag:
+                        rally_badge.draw(
+                            frame, eff_shots, peak_kmh=eff_peak,
+                            anchor_y=hud_bottom_y,
+                            last_speed_kmh=eff_speed,
+                            card_w=(mini.last_card_w if hud_bottom_y is not None else None),
+                            es=(mini.last_es if hud_bottom_y is not None else None),
+                            show_shots=show_shots_flag,
+                            show_speed=show_speed_flag,
+                            show_peak=show_peak_flag)
 
                     _apply_fade(frame, written)
                     _write_frame_and_progress(frame)
@@ -6987,11 +8381,6 @@ def main():
             main_track, fps, in_w, in_h, debug=args.debug,
             table_geo=table_geo, g_frame=g_frame, smooth=(not args.no_track_smooth))
 
-        log("⚡ 计算逐帧球速表 (速度自适应特效) ...")
-        ball_speed_table, (p50, p95) = compute_ball_speed_table(filled, table_geo, fps, in_w, in_h)
-        if args.debug:
-            log(f"   球速基准: p50={p50:.0f}px/s  p95={p95:.0f}px/s  (共 {len(ball_speed_table)} 帧速度)")
-
         log("🎾 检测回合与落点/击球事件 (融合球拍触球修正) ...")
         events, hl_bounce_halves = detect_bounce_events(
             filled, table_geo, fps, table_edge_tol=args.table_edge_tol,
@@ -6999,6 +8388,13 @@ def main():
             players_by_frame=pr_data["players_by_frame"],
             bounce_hints=bounce_hints, debug=args.debug,
             ball_radius=ball_radius)
+
+        log("⚡ 计算逐帧球速表与 3D 弧段平均速度 (速度自适应特效) ...")
+        ball_speed_table, (p50, p95) = compute_ball_speed_table(
+            filled, table_geo, fps, in_w, in_h, events=events, debug=args.debug)
+        if args.debug:
+            log(f"   球速基准: p50={p50:.0f}px/s  p95={p95:.0f}px/s  (共 {len(ball_speed_table)} 帧速度)")
+
         rallies = detect_rallies(filled, fps, total_frames, args.raw_detections,
                                  table_geo=table_geo, bounce_halves=hl_bounce_halves,
                                  net_center_x_hint=net_center_x_hint,
