@@ -5,8 +5,8 @@ run_pipeline_rtmdet.py — 一键流水线: RTMDet-Ins 推理 → 高光特效�
 ==========================================================================
 把 src_rtmdet/inference_video_rtmdet.py（RTMDet-Ins tiny / s 推理）与
 src_rtmdet/pingpong_highlight_rtmdet.py（高光特效，RTMDet 专用分支：阈值按
-runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300/EVAL_REPORT.md 的
-"最佳阈值 − 0.05" 设定；算法逻辑与 src/pingpong_highlight.py 一致）
+runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300_all22_v3/EVAL_REPORT.md 的
+"最佳阈值 − 0.07" 设定；算法逻辑与 src/pingpong_highlight.py 一致）
 串成一条命令，行为与 src/run_pipeline.py 对齐：
 
     Step 1  RTMDet-Ins 推理  → <work_dir>/raw_detections.jsonl (+ video_cfr.mp4)
@@ -59,7 +59,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _SRC_DIR = _PROJECT_ROOT / "src"
 INFERENCE_SCRIPT = Path(__file__).resolve().parent / "inference_video_rtmdet.py"
 # RTMDet 专用高光分支：继承 src/pingpong_highlight.py，只把检测置信度口径换成
-# EVAL_REPORT 的"最佳阈值 − 0.05"（见该文件头部说明）
+# EVAL_REPORT 的"最佳阈值 − 0.07"（见该文件头部说明）
 HIGHLIGHT_SCRIPT = Path(__file__).resolve().parent / "pingpong_highlight_rtmdet.py"
 WATERMARK_SCRIPT = _SRC_DIR / "remove_watermark.py"
 NARRATION_SCRIPT = _SRC_DIR / "remove_narration.py"
@@ -701,9 +701,9 @@ def main():
     parser.add_argument("--rally-start", choices=["bounce", "auto"], default=None)
     parser.add_argument("--min-static-ball-count", type=int, default=None)
     parser.add_argument("--ball-conf", type=float, default=None,
-                        help="高光脚本的球置信度下限 (默认 0.47 = RTMDet 最佳阈值 0.52 - 0.05)")
+                        help="高光脚本的球置信度下限 (默认 0.47 = RTMDet 最佳阈值 0.54 - 0.07)")
     parser.add_argument("--table-conf", type=float, default=None,
-                        help="高光脚本的球桌置信度下限 (默认 0.71 = RTMDet 最佳阈值 0.76 - 0.05)")
+                        help="高光脚本的球桌置信度下限 (默认 0.49 = RTMDet 最佳阈值 0.56 - 0.07)")
     parser.add_argument("--pre-buffer", type=float, default=None)
     parser.add_argument("--post-buffer", type=float, default=None)
     parser.add_argument("--merge-gap", type=float, default=None)

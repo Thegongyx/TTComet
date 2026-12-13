@@ -39,10 +39,10 @@ RTMDet-Ins 乒乓球逐帧推理脚本（tiny / s）
     训练/验证是 **960×960 的正方形画布**：1080p 视频 → 内容 960×540 + 底部 420 行灰边。
     本脚本默认 `--pad-mode content`：只补到内容的下一档 32 倍数（960×544），
     内容像素与 square 完全一致、仅少了灰边，算力省 ~43%（实测约 1.2x）。
-    960×544 那个 checkpoint 就是按 960×544 训的，val 复算 **球 AP50 0.8623 /
-    六类 mAP50 0.8126**，比喂 960×960 的 0.8603 / 0.8079 还略高（所以别给它加
-    `--pad-mode square`）；只有方形（960×960）训的老 checkpoint 才需要 square
-    口径。数据见 `runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300/EVAL_REPORT.md` §7。
+    960×544 那个 checkpoint 就是按 960×544 训的（当前部署权重为 all22_v3，
+    val 复算 **球 mAP50 0.8508 / 六类 0.7698**，见
+    `runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300_all22_v3/EVAL_REPORT.md`）；
+    画布对比（960×544 vs 960×960）的实测数据见历史 e300 报告 §7。
   * 归一化沿用模型自带的 DetDataPreprocessor（mean/std / bgr_to_rgb=False），
     所以送进去的必须是 **BGR** 的 CHW uint8 张量；
   * 后处理走 WeightedRTMDetInsSepBNHead._bbox_mask_post_process(rescale=True)，
@@ -50,9 +50,9 @@ RTMDet-Ins 乒乓球逐帧推理脚本（tiny / s）
     上解码，其余类别 mask 全 0（不要拿去提 polygon）；
   * 类别阈值在 head 的 score_thr（默认 0.05）之上再做逐类别过滤，
     与 inference_video.py 的 --conf / --conf-ball / ... 语义一致。
-    ⚠️ 逐类下限**不得高于** EVAL_REPORT 的「最佳 F1 阈值 − 0.05」
-    （球 0.47 / 其他球 0.17 / 球员 0.35 / 球拍 0.41 / 球桌 0.71 / 球网 0.55，
-    见 runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300/EVAL_REPORT.md §6）；
+    ⚠️ 逐类下限**不得高于** EVAL_REPORT 的「最佳 F1 阈值 − 0.07」（本 run 口径）
+    （球 0.47 / 其他球 0.09 / 球员 0.33 / 球拍 0.31 / 球桌 0.49 / 球网 0.61，
+    见 runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300_all22_v3/EVAL_REPORT.md §3/§6）；
     调大之前先看那份报告，否则高光链路会因召回不足而丢回合。
   * 两种后端（2026-12），**默认按 `--model` 后缀自动选**（`.onnx` → onnx，
     `.pth/.pt` → torch，等价于自动补 `--backend` + `--onnx-model`；显式 `--backend` 优先）:
@@ -214,23 +214,23 @@ def find_video_files(directory):
 
 # ==================== 类别配置（与 inference_video.py 保持一致） ====================
 # 这里的 "conf" 是**置信度下限**，规则（2026-12）: 不得高于 EVAL_REPORT 的
-#   「该类别最佳 F1 阈值 − 0.05」
-#   来源 runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300_all22_v2/EVAL_REPORT.md §3/§6
-#     球 0.48→0.43 | 其他球 0.16→0.11 | 球员 0.54→0.49
-#     球拍 0.42→0.37 | 球桌 0.66→0.61 | 球网 0.50→0.45
+#   「该类别最佳 F1 阈值 − 0.05」（本 run 按用户要求取 − 0.07）
+#   来源 runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300_all22_v3/EVAL_REPORT.md §3/§6
+#     球 0.54→0.47 | 其他球 0.16→0.09 | 球员 0.40→0.33
+#     球拍 0.38→0.31 | 球桌 0.56→0.49 | 球网 0.68→0.61
 # 球/球拍/球桌/球网 现在都严格低于下限（0.10/0.30/0.30/0.30，有意为之：推理日志要
-# 留候选给高光的轨迹关联）；其他球 / 球员 按新下限取值（0.11 / 0.49）。
+# 留候选给高光的轨迹关联）；其他球 / 球员 按新下限取值（0.09 / 0.33）。
 CLASS_CONFIG_TEMPLATE = {
     "pingpangball": {
         "color": (0, 255, 0), "conf": 0.25,
         "aliases": ["pingpangball", "pingpongball", "ppball", "乒乓球"]
     },
     "otherball": {
-        "color": (0, 140, 255), "conf": 0.11,
+        "color": (0, 140, 255), "conf": 0.09,
         "aliases": ["otherball", "其他比赛球"]
     },
     "player": {
-        "color": (0, 140, 255), "conf": 0.49,
+        "color": (0, 140, 255), "conf": 0.33,
         "aliases": ["player", "players", "球员"]
     },
     "racket": {

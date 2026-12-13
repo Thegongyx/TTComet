@@ -3,7 +3,7 @@
 RTMDet-Ins 推理引擎（WebUI 用，纯 onnxruntime）
 =================================================
 WebUI 原本只有 YOLO26-seg 一条链路（`onnx_engine.OnnxDetector`）。这里补上
-RTMDet-Ins（`models/rd_tiny_fp16_v2.onnx`，960x544）这一支，**直接复用
+RTMDet-Ins（`models/rd_tiny_fp16_v3.onnx`，960x544）这一支，**直接复用
 `src_rtmdet/inference_video_rtmdet.py` 的 ONNX 前向/解码**，保证 WebUI
 和命令行（`run_pipeline_rtmdet.py`）逐字段一致：
 
@@ -33,11 +33,11 @@ from onnx_engine import BALL_LOGIC_NAME, DetectorConfig
 
 _ENV_PATH = "PPH_RTMDET_SCRIPT"
 
-# RTMDet 的逐类检测下限（= EVAL_REPORT 最佳阈值 - 0.05；球故意放宽给轨迹关联）
+# RTMDet 的逐类检测下限（= EVAL_REPORT 最佳阈值 - 0.07 / 更低；球故意放宽给轨迹关联）
 RTMDet_DEFAULT_CONF = {
     "pingpangball": 0.10,
-    "otherball": 0.11,
-    "player": 0.49,
+    "otherball": 0.09,
+    "player": 0.33,
     "racket": 0.30,
     "table": 0.30,
     "net": 0.30,

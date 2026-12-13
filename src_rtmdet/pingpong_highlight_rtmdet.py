@@ -3,12 +3,12 @@
 pingpong_highlight_rtmdet.py  (RTMDet-960x544 专用分支 v1.0, 基于 pingpong_highlight.py v4.21)
 =====================================================================
 【与母本 src/pingpong_highlight.py 的唯一差别 = 检测置信度口径】
-按 runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300/EVAL_REPORT.md 的
-"逐类最佳 F1 阈值" 各自减 0.05 设定（给轨迹关联 / 渲染留余量）:
-    球 0.52 -> 0.47 | 其他比赛球 0.22 -> 0.17 | 球员 0.40 -> 0.35
-    球拍 0.46 -> 0.41 | 球桌 0.76 -> 0.71 | 球网 0.60 -> 0.55
+按 runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300_all22_v3/EVAL_REPORT.md 的
+"逐类最佳 F1 阈值" 各自减 0.07 设定（给轨迹关联 / 渲染留余量）:
+    球 0.54 -> 0.47 | 其他比赛球 0.16 -> 0.09 | 球员 0.40 -> 0.33
+    球拍 0.38 -> 0.31 | 球桌 0.56 -> 0.49 | 球网 0.68 -> 0.61
 母本的 0.37/0.60 是按 YOLO s960 的分数分布调的; RTMDet 的分数分布更集中
-(球的最佳阈值 0.52 而不是 0.37), 直接沿用旧值会"球漏检 + 球桌引假框"。
+(球的最佳阈值 0.54 而不是 0.37), 直接沿用旧值会"球漏检 + 球桌引假框"。
 回合判定 / 落点 / 特效 / 比分逻辑与母本逐行一致, 母本升级时只同步数值段即可。
 
 pingpong_highlight.py  (优化版 v4.21 - 同半台连续落点改 3 次 | 球拍与主球员实战特效系统 | 集锦/正片特效独立勾选)
@@ -185,14 +185,14 @@ import numpy as np
 import cv2
 
 # ==================== 检测置信度口径（RTMDet-960x544）====================
-# 来源: runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300/EVAL_REPORT.md §3/§6
-# 规则: 一律 == 该类别"最佳 F1 阈值 - 0.05"
-OTHER_CONF = 0.11    # 其他比赛球  最佳 0.16
-PLAYER_CONF = 0.49   # 球员        最佳 0.54
-RACKET_CONF = 0.37   # 球拍        最佳 0.42
-BALL_CONF = 0.43     # 乒乓球      最佳 0.48
-NET_CONF = 0.45      # 球网        最佳 0.50
-TABLE_CONF = 0.61    # 球桌        最佳 0.66
+# 来源: runs_rtmdet/rtmdet_ins_tiny_p2box_p3mask_960x544_e300_all22_v3/EVAL_REPORT.md §3/§6
+# 规则: 一律 == 该类别"最佳 F1 阈值 - 0.07"
+OTHER_CONF = 0.09    # 其他比赛球  最佳 0.16
+PLAYER_CONF = 0.33   # 球员        最佳 0.40
+RACKET_CONF = 0.31   # 球拍        最佳 0.38
+BALL_CONF = 0.47     # 乒乓球      最佳 0.54
+NET_CONF = 0.61      # 球网        最佳 0.68
+TABLE_CONF = 0.49    # 球桌        最佳 0.56
 
 # ---- 可选依赖 ----
 try:
@@ -350,10 +350,10 @@ def parse_args():
     p.add_argument("--center-dist-ratio", type=float, default=0.2,
                    help="实例中心离画面中心超过该比例×长边时丢弃 (0=关闭)")
     p.add_argument("--ball-conf", type=float, default=BALL_CONF,
-                   help=f"乒乓球最小置信度 (RTMDet-960x544: {BALL_CONF} = 最佳阈值 0.52 - 0.05), "
+                   help=f"乒乓球最小置信度 (RTMDet-960x544 all22_v3: {BALL_CONF} = 最佳阈值 0.54 - 0.07), "
                         "低于该值时球候选在收集阶段直接丢弃")
     p.add_argument("--table-conf", type=float, default=TABLE_CONF,
-                   help=f"球桌最小置信度 (RTMDet-960x544: {TABLE_CONF} = 最佳阈值 0.76 - 0.05); "
+                   help=f"球桌最小置信度 (RTMDet-960x544 all22_v3: {TABLE_CONF} = 最佳阈值 0.56 - 0.07); "
                         "低置信素材 (转载广角等) 可显式下调")
     p.add_argument("--no-audio", action="store_true", help="不保留原声")
     p.add_argument("--cut", action=argparse.BooleanOptionalAction, default=True,
