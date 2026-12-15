@@ -2054,7 +2054,7 @@ def detect_camera_timeline(frames, total_frames, img_hw, fps, args):
 
 
 def run_multi_camera_track_and_events(cam_timeline, ball_cands, fps, in_w, in_h, args, pr_data=None,
-                                     ball_radius=0.0):
+                                     ball_radius=0.0, weak_ball_cands=None):
     """多机位模式下按机位去静止球、按镜头隔离追踪/抛物线净化/平滑补帧/落点检测与跨焦段球速归一化。"""
     shots = cam_timeline["shots"]
     cam_geos = cam_timeline["cam_geos"]
@@ -2119,6 +2119,9 @@ def run_multi_camera_track_and_events(cam_timeline, ball_cands, fps, in_w, in_h,
         sh_main = clean_ball_track_parabolic(
             sh_main, fps, in_w, in_h, sh_g,
             table_geo=geo, max_jump_ratio=args.max_jump_ratio, debug=False)
+        sh_main = recover_weak_ball_points(
+            sh_main, weak_ball_cands, fps, in_w, in_h,
+            table_geo=geo, debug=args.debug)
         if not sh_main:
             continue
 
@@ -2220,6 +2223,155 @@ def gather_ball_candidates(frames, fps, conf_min=BALL_CONF):
             cands.append((cx, cy, det.get("confidence", 0.0), b))
         out.append((fr["frame"], cands))
     return out
+
+
+def gather_weak_ball_candidates(frames, high_conf, low_conf):
+    """收集置信度在 [low_conf, high_conf) 之间的球检测, 供主轨迹漏检帧补救。"""
+    out = {}
+    try:
+        high_c = float(high_conf)
+        low_c = float(low_conf)
+    except (TypeError, ValueError):
+        return out
+    if high_c <= low_c:
+        return out
+    for fr in frames or []:
+        fidx = fr.get("frame")
+        if fidx is None:
+            continue
+        cands = []
+        for det in fr.get("detections", []):
+            if det.get("class") != "pingpangball":
+                continue
+            try:
+                conf = float(det.get("confidence", 0.0))
+            except (TypeError, ValueError):
+                continue
+            if conf < low_c or conf >= high_c:
+                continue
+            b = det.get("bbox")
+            if not (isinstance(b, (list, tuple)) and len(b) == 4):
+                continue
+            try:
+                bx = [float(v) for v in b]
+            except (TypeError, ValueError):
+                continue
+            if bx[2] <= bx[0] or bx[3] <= bx[1]:
+                continue
+            cx = (bx[0] + bx[2]) * 0.5
+            cy = (bx[1] + bx[3]) * 0.5
+            cands.append((cx, cy, conf, tuple(bx)))
+        if cands:
+            out[int(fidx)] = cands
+    return out
+
+
+def recover_weak_ball_points(main_track, weak_cands, fps, frame_w, frame_h,
+                             table_geo=None, debug=False):
+    """用低置信球检测填补主轨迹中连续高置信点之间的漏检帧。
+
+    只在两侧都有高置信锚点、候选点贴近锚点连线(向下允许落点/重力弧偏差)、
+    球框尺寸与邻近球一致且位于走廊内时采纳, 避免把背景球/噪点混入主轨迹。
+    """
+    if not main_track or not weak_cands or fps <= 0:
+        return main_track
+    diag = math.hypot(frame_w, frame_h)
+    max_gap = max(3, int(round(fps * 0.6)))
+    corridor = table_geo.get("corridor") if table_geo else None
+
+    def _minor(b):
+        if not b or len(b) < 4:
+            return None
+        try:
+            return max(1.0, min(abs(float(b[2]) - float(b[0])),
+                                abs(float(b[3]) - float(b[1]))))
+        except (TypeError, ValueError):
+            return None
+
+    def _in_area(x, y):
+        if corridor is not None and not _point_in_corridor((x, y), corridor):
+            return False
+        return True
+
+    keys = sorted(main_track.keys())
+    if len(keys) < 2:
+        return main_track
+    all_minors = []
+    for k in keys:
+        v = main_track[k]
+        mb = _minor(v[3] if len(v) > 3 else None)
+        if mb is not None:
+            all_minors.append(mb)
+    global_med_b = float(np.median(all_minors)) if all_minors else None
+
+    def _local_med_b(fa, fb):
+        if global_med_b is None:
+            return None
+        span = max(2, int(round(fps * 0.4)))
+        lo = bisect.bisect_left(keys, min(fa, fb) - span)
+        hi = bisect.bisect_right(keys, max(fa, fb) + span)
+        vals = []
+        for k in keys[lo:hi]:
+            v = main_track[k]
+            mb = _minor(v[3] if len(v) > 3 else None)
+            if mb is not None:
+                vals.append(mb)
+        return float(np.median(vals)) if vals else global_med_b
+
+    tol_x = max(24.0, diag * 0.025)
+    tol_up = max(24.0, diag * 0.022)
+    base_down = max(40.0, diag * 0.045)
+    max_speed = max(70.0, diag * 0.045)
+    n_added = 0
+    for ki in range(len(keys) - 1):
+        fa, fb = keys[ki], keys[ki + 1]
+        gap = fb - fa
+        if gap <= 1 or gap > max_gap:
+            continue
+        xa, ya = float(main_track[fa][0]), float(main_track[fa][1])
+        xb, yb = float(main_track[fb][0]), float(main_track[fb][1])
+        med_b = _local_med_b(fa, fb)
+        for f in range(fa + 1, fb):
+            if f in main_track:
+                continue
+            cands = weak_cands.get(f)
+            if not cands:
+                continue
+            t = (f - fa) / float(gap)
+            px = xa + (xb - xa) * t
+            py = ya + (yb - ya) * t
+            gap_half = min(f - fa, fb - f)
+            tol_down = base_down + 6.0 * gap_half
+            best = None
+            for (cx, cy, conf, b) in cands:
+                if not _in_area(cx, cy):
+                    continue
+                cb = _minor(b)
+                if med_b is not None and cb is not None:
+                    ratio = cb / max(med_b, 1.0)
+                    if ratio < 0.45 or ratio > 2.4:
+                        continue
+                dx = cx - px
+                dy = cy - py
+                if abs(dx) > tol_x or dy < -tol_up or dy > tol_down:
+                    continue
+                sp_l = math.hypot(cx - xa, cy - ya) / max(1, f - fa)
+                sp_r = math.hypot(xb - cx, yb - cy) / max(1, fb - f)
+                if sp_l > max_speed or sp_r > max_speed:
+                    continue
+                cost = abs(dx) + 0.6 * abs(dy) + 12.0 * (1.0 - conf)
+                if med_b is not None and cb is not None:
+                    cost += 8.0 * abs(math.log(max(1e-3, cb / max(med_b, 1.0))))
+                if best is None or cost < best[0]:
+                    best = (cost, (cx, cy, conf, b))
+            if best is not None:
+                main_track[f] = best[1]
+                n_added += 1
+    if n_added:
+        log(f"  🛟 低置信球补救: 找回 {n_added} 帧漏检球点")
+    elif debug:
+        log("  🛟 低置信球补救: 未找到可采纳的漏检球点")
+    return main_track
 
 
 def gather_player_and_racket_raw(frames, player_conf=PLAYER_CONF,
@@ -5140,7 +5292,7 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
                    for e in events):
                 continue
             txy = img_to_table(table_geo, (hx, hgeom_y))
-            if txy is None or abs(txy[1] - _TY_HALF) < 120:
+            if txy is None:
                 continue
             if not (_in_table(hx, hgeom_y) or _on_table_surface(txy)
                     or _on_edge_band(txy)):
@@ -8594,6 +8746,8 @@ def main():
     if args.debug:
         log(f"统一球半径: {ball_radius:.1f}px (样本 {radius_samples})")
     log(f"   {len(frames)} 条帧记录")
+    weak_ball_conf = max(0.10, float(args.ball_conf) - 0.25)
+    weak_ball_cands = gather_weak_ball_candidates(frames, args.ball_conf, weak_ball_conf)
 
     cam_timeline = detect_camera_timeline(frames, total_frames, (in_h, in_w), fps, args)
     is_multi_cam = bool(cam_timeline.get("is_multi"))
@@ -8639,6 +8793,9 @@ def main():
         main_track = clean_ball_track_parabolic(
             main_track, fps, in_w, in_h, g_frame,
             table_geo=table_geo, max_jump_ratio=args.max_jump_ratio, debug=args.debug)
+        main_track = recover_weak_ball_points(
+            main_track, weak_ball_cands, fps, in_w, in_h,
+            table_geo=table_geo, debug=args.debug)
         log(f"   主轨迹净化后点数: {len(main_track)}")
 
         log("🧩 分段重力抛物线平滑 + 物理弹道补帧 ...")
@@ -8695,7 +8852,7 @@ def main():
         main_track, filled, ball_speed_table, (p50, p95), events, hl_bounce_halves = (
             run_multi_camera_track_and_events(
                 cam_timeline, ball_cands, fps, in_w, in_h, args, pr_data=pr_data,
-                ball_radius=ball_radius))
+                ball_radius=ball_radius, weak_ball_cands=weak_ball_cands))
         log(f"   多机位主轨迹净化后点数: {len(main_track)}, 补帧后点数: {len(filled)}")
         if args.debug:
             log(f"   归一化球速基准: p50={p50:.0f}px/s  p95={p95:.0f}px/s  (共 {len(ball_speed_table)} 帧速度)")
