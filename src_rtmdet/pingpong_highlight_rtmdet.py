@@ -5055,6 +5055,8 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
     hit_cooldown_frames = max(4, int(round(fps * 0.16)))
     max_adj_gap = max(2, int(round(fps * 0.08)))
     max_tail_gap = max(2, int(round(fps * 0.6)))   # 后侧断开落点的最大缺口 (与 gap_edge 一致)
+    peak_win_frames = max(3, int(round(fps * 0.20)))   # 窗口峰检验半宽 (±0.2s)
+    peak_prom_min = max(1.5, 0.20 * float(ball_radius))  # 峰值相对左右弧线的最小 prominence
     last_ok_frame = None    # 最近一次已采纳落点帧号 (严格或宽松)
     last_ok_half = None     # 其半台
 
@@ -5097,14 +5099,28 @@ def detect_bounce_events(filled_track, table_geo, fps, table_edge_tol=30.0,
         if next_gap > max_tail_gap:
             continue
         ev_type = None
-        is_local_y_max = (y >= pts[i - 1][2] and y >= pts[i + 1][2])
         vy_prev, vy_next = y - y_p, y_n - y
-        # vy 变号门槛统一 0.05 px/帧: 真实帧与插值帧一致, 保留弱反向但挡掉大部分亚像素抖动
+        # 峰值改窗口峰 + prominence: 候选 y 必须在 ±0.2s 窗口内为局部最大,
+        # 且左右两侧各自至少有 peak_prom_min 的高度差, 过滤上升弧上的 1px 抖动伪峰
         vy_gate = 0.05
-        is_local_peak = is_local_y_max and vy_prev > vy_gate and vy_next < -vy_gate
+        w_lo = bisect.bisect_left(keys, f - peak_win_frames)
+        w_hi = bisect.bisect_right(keys, f + peak_win_frames)
+        is_win_max = False
+        prominence = 0.0
+        if w_lo < i < w_hi - 1 and (w_hi - w_lo) >= 3:
+            y_win = seg_y[w_lo:w_hi]
+            is_win_max = (y >= float(y_win.max()) - 0.05)
+            if is_win_max:
+                left_ys = seg_y[w_lo:i]
+                right_ys = seg_y[i + 1:w_hi]
+                if len(left_ys) and len(right_ys):
+                    prominence = min(y - float(left_ys.min()),
+                                     y - float(right_ys.min()))
+        is_local_peak = (is_win_max and prominence >= peak_prom_min
+                         and vy_prev > vy_gate and vy_next < -vy_gate)
         # 通道 2: 台面接触的窗口速度反向 (不要求严格 3 点局部极大值, 救回平滑抹平的弹跳)
         is_window_peak = False
-        if not is_local_peak:
+        if not is_local_peak and is_win_max and prominence >= peak_prom_min:
             vy_l = _local_diff_velocity(seg_f, seg_y, i, -1, span=2, max_step=3)
             vy_r = _local_diff_velocity(seg_f, seg_y, i, +1, span=2, max_step=3)
             wgate = 0.30 if is_interp else 0.50
@@ -5599,11 +5615,18 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
     landings_sorted = sorted(landing_sides)
     hit_frames_sorted = sorted(int(ev["frame"]) for ev in (events or [])
                                if ev.get("type") == "hit")
+    activity_frames_sorted = sorted({int(ev["frame"]) for ev in (events or [])
+                                     if ev.get("type") in ("hit", "bounce")})
 
     def _has_hit_between(f0, f1):
         """(f0, f1) 开区间内是否存在球拍击球事件。"""
         i = bisect.bisect_right(hit_frames_sorted, f0)
         return i < len(hit_frames_sorted) and hit_frames_sorted[i] < f1
+
+    def _has_activity_in_window(f0, f1):
+        """闭区间 [f0, f1] 内是否存在击球或台面落点事件。"""
+        i = bisect.bisect_left(activity_frames_sorted, f0)
+        return i < len(activity_frames_sorted) and activity_frames_sorted[i] <= f1
 
     def _same_half_streak_at(f_i):
         """以 f_i 这一跳结尾的连续同侧落点, 相邻落点之间不能有击球事件。
@@ -6049,7 +6072,15 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
             # 连续 1s 内每帧都是「球贴着球员」或「根本没有球」, 且窗口内至少 15% 的帧
             # 球确实在球员身边(真检或补帧都算) → 判这一分结束。
             # 容忍连续 <=2 帧的"远处"抖动: 球贴人时位置常被判在框边外一两帧。
-            if entry is None:
+            # 窗口内出现击球或台面落点说明球仍在比赛中: 重置近身计数
+            near_activity_here = any(
+                ev.get("type") in ("hit", "bounce")
+                for ev in events_by_frame.get(frame_idx, []))
+            if near_activity_here:
+                near_player_run = 0
+                near_player_held = 0
+                far_gap_run = 0
+            elif entry is None:
                 if near_player_run == 0:
                     near_run_start = frame_idx
                 near_player_run += 1
@@ -6070,6 +6101,11 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 near_player_run >= NEAR_PLAYER_END_FRAMES
                 and near_player_held >= max(
                     1, int(round(near_player_run * NEAR_PLAYER_HELD_RATIO))))
+            if end_by_near_player and _has_activity_in_window(near_run_start, frame_idx):
+                near_player_run = 0
+                near_player_held = 0
+                far_gap_run = 0
+                end_by_near_player = False
             if end_by_near_player and debug:
                 log(f"  🖐️ 连续 {near_player_run} 帧无球/贴人 @{frame_idx} "
                     f"(贴身 {near_player_held} 帧) → 判回合结束")
@@ -6458,6 +6494,23 @@ def _pick_top_speed_segments(rallies, ball_speed_table, fps, total_frames,
         return [], {}
 
     sp_map = {id(r): sp for sp, r in _rally_avg_speeds_px(valid, ball_speed_table)}
+    # 高光球速门槛: 平均球速处于候选回合后 50% 的回合不参与高光挑选
+    n_before_speed_filter = len(valid)
+    speed_vals = [sp_map.get(id(r), 0.0) for r in valid]
+    speed_cutoff = 0.0
+    if len(valid) >= 2 and any(v > 0 for v in speed_vals):
+        speed_cutoff = float(np.percentile(speed_vals, 50))
+        if speed_cutoff > 0:
+            kept = [r for r, v in zip(valid, speed_vals) if v >= speed_cutoff]
+        else:
+            kept = [r for r, v in zip(valid, speed_vals) if v > 0]
+        if kept:
+            valid = kept
+        log(f"🎯 高光球速过滤: 中位线 {speed_cutoff:.0f}px/s, "
+            f"剔除后50%回合 {n_before_speed_filter - len(valid)} 个 "
+            f"({n_before_speed_filter} → {len(valid)})")
+    if not valid:
+        return [], {}
     step_px_dict = (pr_data or {}).get("player_step_px") or {}
     rspd_dict = (pr_data or {}).get("racket_speed_px") or {}
 
