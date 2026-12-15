@@ -499,6 +499,75 @@ def _enc_args(enc):
             "-threads", str(_CPU), "-pix_fmt", "yuv420p"]
 
 
+def probe_keyframe_frames(video, fps, total_frames=None):
+    """用 ffprobe 读取视频关键帧帧号（升序, 含 0）。失败返回 []。"""
+    if not shutil.which("ffprobe"):
+        return []
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-skip_frame", "nokey", "-show_entries", "frame=pts_time",
+             "-of", "csv=p=0", str(video)],
+            capture_output=True, text=True, timeout=120,
+            creationflags=_SUBPROC_FLAGS)
+    except Exception:
+        return []
+    if r.returncode != 0:
+        return []
+    try:
+        f_fps = float(fps)
+    except Exception:
+        f_fps = 0.0
+    if f_fps <= 0:
+        return []
+    kfs = []
+    for tok in (r.stdout or "").splitlines():
+        tok = tok.strip().strip(",")
+        if not tok:
+            continue
+        try:
+            t = float(tok)
+        except ValueError:
+            continue
+        if not math.isfinite(t) or t < 0:
+            continue
+        fi = int(round(t * f_fps))
+        if total_frames and fi >= total_frames:
+            fi = int(total_frames) - 1
+        if fi >= 0:
+            kfs.append(fi)
+    if not kfs:
+        return []
+    kfs = sorted(set(kfs))
+    if kfs[0] != 0:
+        kfs.insert(0, 0)
+    return kfs
+
+
+def choose_sequential_render(video, fps, total_frames, segments, prepend_segments=None):
+    """估算逐段 seek 与顺序单遍解码成本, 返回 (use_seq, keyframes, seek_cost, seq_cost)。
+
+    seek 成本 = Σ (片段起点 - 前一个关键帧) + 片段帧数
+    顺序成本 = 所有片段需要的最大源帧号 + 1
+    关键帧很少（例如整片只有 1 个关键帧）时，顺序单遍解码量远小于逐段重复 seek。
+    """
+    kfs = probe_keyframe_frames(video, fps, total_frames)
+    ranges = list(segments or []) + list(prepend_segments or [])
+    if not kfs or not ranges:
+        return False, kfs, 0, 0
+    seek_cost = 0
+    seq_cost = 0
+    for s, e in ranges:
+        s = max(0, int(s))
+        e = max(s, int(e))
+        j = bisect.bisect_right(kfs, s) - 1
+        prev_kf = kfs[j] if j >= 0 else 0
+        seek_cost += max(0, s - prev_kf) + (e - s + 1)
+        seq_cost = max(seq_cost, e + 1)
+    use_seq = bool(seq_cost > 0 and seek_cost > seq_cost * 1.2)
+    return use_seq, kfs, seek_cost, seq_cost
+
+
 # =====================================================================
 #  1) 读取日志
 # =====================================================================
@@ -7787,8 +7856,25 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
     landing_by_seg, landing_rally_id = build_landing_rally_index(
         segments, rally_starts_by_seg, landing_all,
         debug=args.debug, cut_frames=cut_frames)
+    prepend_landing_by_seg, prepend_landing_rally_id = (None, None)
+    if prepend_segments:
+        prepend_landing_by_seg, prepend_landing_rally_id = build_landing_rally_index(
+            prepend_segments, prepend_rally_starts_by_seg or {},
+            landing_all, debug=False, cut_frames=cut_frames)
 
     scaled_track = {f: (x * scale, y * scale) for f, (x, y, _) in filled_track.items()}
+
+    want_seq, keyframes, seek_cost, seq_cost = choose_sequential_render(
+        args.video, fps, total_frames, segments, prepend_segments)
+    if keyframes:
+        if want_seq:
+            log(f"🎬 关键帧探测: {len(keyframes)} 个; "
+                f"seek 估算 {seek_cost} 帧 vs 顺序单遍 {seq_cost} 帧 → 采用顺序单遍渲染")
+        else:
+            log(f"🎬 关键帧探测: {len(keyframes)} 个; "
+                f"seek 估算 {seek_cost} 帧 vs 顺序单遍 {seq_cost} 帧 → 保持逐段 seek")
+    else:
+        log("ℹ️ 关键帧探测不可用, 保持逐段 seek")
 
     tmp_dir = tempfile.mkdtemp(prefix="pphl_")
     silent_path = os.path.join(tmp_dir, "silent.mp4")
@@ -7797,35 +7883,15 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
     pipe_proc = None
     writer = None
     cap = None
+    seq_open_writers = []
+    seq_closed_procs = set()
+    use_seq = False
     try:
-        if shutil.which("ffmpeg"):
-            try:
-                ffmpeg_cmd = [
-                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                    "-thread_queue_size", "512",
-                    "-f", "rawvideo", "-pix_fmt", "bgr24",
-                    "-s", f"{out_w}x{out_h}", "-r", str(fps), "-i", "-",
-                ] + _enc_args(enc) + [silent_path]
-                pipe_proc = subprocess.Popen(
-                    ffmpeg_cmd, stdin=subprocess.PIPE, creationflags=_SUBPROC_FLAGS)
-                use_pipe = True
-            except Exception:
-                use_pipe = False
-        if not use_pipe:
-            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-            writer = cv2.VideoWriter(silent_path, fourcc, fps, (out_w, out_h))
-            if not writer.isOpened():
-                raise RuntimeError("无法创建临时视频写入器")
-
         cap = cv2.VideoCapture(args.video)
         if not cap.isOpened():
             raise RuntimeError(f"无法打开视频: {args.video}")
-        mini = MiniTable(out_w, out_h, fps=fps)
-        rally_badge = RallyCounterBadge(out_w, out_h, fps)
-        particles = ParticleSystem(intensity=fx_intensity)
-        hit_impacts = HitImpactRenderer(out_w, out_h, intensity=fx_intensity,
-                                        unfiltered=False, fps=fps)
-        foot_dust = FootDustSystem(fps, out_w, out_h, intensity=fx_intensity)
+        shared_card_cache = {}
+        shared_badge_cache = {}
         trail_renderer = SpeedTrailRenderer(intensity=fx_intensity)
         # 残影 (球拖尾) 时长: --trail-sec (默认 0.3s); <=0 关闭残影; 下限 4 帧保证可平滑/绘制
         trail_sec = float(getattr(args, "trail_sec", 0.3))
@@ -7842,6 +7908,7 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
         fade_frames = int(round(fps * fade_duration))
         main_start = prepend_frame_count + black_frame_count
         black_img = np.zeros((out_h, out_w, 3), dtype=np.uint8)
+        badge_linger_frames = max(15, int(round(fps * 1.4)))
 
         def _apply_fade(frame, fidx):
             """对帧应用淡入淡出 (in-place), fidx 为 0-based 全局帧序号。"""
@@ -7863,7 +7930,252 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
             ordered = [k for k in ALL_FX_KEYS if k in fset]
             return ",".join(ordered) if ordered else "none"
 
-        pipe_method = "ffmpeg pipe 直编" if use_pipe else "cv2.VideoWriter"
+        score_rallies = sorted(
+            [r for r in (rallies or []) if r.get("score_start")],
+            key=lambda r: int(r.get("start_frame", 0)))
+        score_starts = [int(r.get("start_frame", 0)) for r in score_rallies]
+
+        def _score_at_frame(f_i):
+            idx = bisect.bisect_right(score_starts, f_i) - 1
+            if idx < 0 or not score_rallies:
+                return 0, 0
+            r = score_rallies[idx]
+            sc = (r.get("score_end")
+                  if f_i >= int(r.get("end_frame", r.get("start_frame", 0)))
+                  else r.get("score_start"))
+            sc = sc or {"FAR": 0, "NEAR": 0}
+            return int(sc.get("FAR", 0)), int(sc.get("NEAR", 0))
+
+        def _build_seg_shot_groups(s_f, e_f, r_starts):
+            bounds = sorted(r_starts) if r_starts else [s_f]
+            groups = []
+            for bi, lo in enumerate(bounds):
+                hi = bounds[bi + 1] if (bi + 1 < len(bounds)) else (e_f + 1)
+                sh_list = build_rally_shots_in_window(events_sorted, ev_frames_sorted, lo, hi, fps)
+                groups.append((lo, hi, sh_list))
+            return groups
+
+        class _SegRenderer:
+            """单个输出片段的逐帧特效状态机 (seek / 顺序单遍共用, 保证两条路径输出一致)。"""
+
+            def __init__(self, idx_seg, seg_range, seg_landings_map, seg_rally_id_map,
+                         seg_rally_starts_map, fx_set, hit_impact_unfiltered,
+                         out_base_index):
+                self.idx_seg = idx_seg
+                self.s_f, self.e_f = int(seg_range[0]), int(seg_range[1])
+                self.out_base_index = int(out_base_index)
+                self.use_trail = ("trail" in fx_set) and (TRAIL_LEN > 0)
+                self.use_dust = ("dust" in fx_set)
+                self.use_hit_impact = ("hit_impact" in fx_set)
+                self.use_foot_dust = ("foot_dust" in fx_set)
+                self.use_mini_table = ("mini_table" in fx_set)
+                self.use_mini_radar = ("mini_radar" in fx_set)
+                self.use_score = ("score" in fx_set)
+                self.use_rally_counter = ("rally_counter" in fx_set)
+                self.particles = ParticleSystem(intensity=fx_intensity)
+                self.hit_impacts = HitImpactRenderer(
+                    out_w, out_h, intensity=fx_intensity,
+                    unfiltered=bool(hit_impact_unfiltered), fps=fps)
+                self.foot_dust = FootDustSystem(fps, out_w, out_h, intensity=fx_intensity)
+                self.mini = MiniTable(out_w, out_h, fps=fps)
+                self.mini._card_cache = shared_card_cache
+                self.rally_badge = RallyCounterBadge(out_w, out_h, fps)
+                self.rally_badge._cap_cache = shared_badge_cache
+                self.trail = deque(maxlen=TRAIL_LEN) if self.use_trail else deque()
+                self.last_trail_f = None
+                self.cur_landings_sorted = sorted(
+                    seg_landings_map.get(idx_seg, []), key=lambda lp: lp["frame"])
+                self.seg_rally_id_map = seg_rally_id_map
+                self.lp_idx = 0
+                self.cur_lp_so_far = []
+                self.cur_rally_id = None
+                r_starts_seg = sorted((seg_rally_starts_map or {}).get(idx_seg, []))
+                self.r_start_set = set(r_starts_seg)
+                self.shot_groups = (_build_seg_shot_groups(self.s_f, self.e_f, r_starts_seg)
+                                    if self.use_rally_counter else [])
+                self.sg_idx = 0
+                self.sg_shot_idx = 0
+                self.cur_shot_count = 0
+                self.cur_peak_kmh = 0.0
+                self.last_shot_frame = -10 ** 9
+
+            def render(self, f, frame):
+                # 片段内部跨越导播切镜点时, 立即清空依赖旧视角的空间状态缓存
+                if cut_frames and f in cut_frames and f > self.s_f:
+                    self.trail.clear()
+                    self.last_trail_f = None
+                    self.particles.particles.clear()
+                    self.hit_impacts.impacts.clear()
+                    self.foot_dust.reset()
+                    self.mini.reset_breadcrumbs()
+
+                # 新回合起点边界重置小地图面包屑与落点组
+                if f in self.r_start_set and f > self.s_f:
+                    self.mini.reset_breadcrumbs()
+
+                frame_players = players_by_frame.get(f)
+
+                # 1) 地面层: 急停救球脚底擦地微尘
+                if self.use_foot_dust:
+                    quad_cur = _table_quad_at(f)
+                    quad_cur_out = (np.asarray(quad_cur, dtype=np.float32) * scale
+                                    if quad_cur is not None else None)
+                    self.foot_dust.maybe_emit(f, frame_players, scale=scale,
+                                              table_quad=quad_cur_out)
+                    self.foot_dust.update_and_draw(frame, table_quad=quad_cur_out)
+
+                # 2) 乒乓球彗星残影层
+                if self.use_trail:
+                    if f in scaled_track:
+                        pt = scaled_track[f]
+                        if self.last_trail_f is not None and (
+                            (f - self.last_trail_f) > 1
+                            or (self.trail and math.hypot(pt[0] - self.trail[-1][0],
+                                                          pt[1] - self.trail[-1][1]) > max_trail_step)
+                        ):
+                            self.trail.clear()
+                        self.trail.append(pt)
+                        self.last_trail_f = f
+                    elif self.trail:
+                        self.trail.popleft()
+                        if not self.trail:
+                            self.last_trail_f = None
+                    if len(self.trail) >= 2:
+                        st = ball_speed_table.get(f)
+                        snorm = st["norm"] if st else 0.3
+                        trail_renderer.draw(frame, smooth_trail(list(self.trail)), speed_norm=snorm)
+
+                # 4) 触球与落台接触反馈层: 灰尘粒子 + 定向爆尘与重板瞬光
+                if self.use_dust or self.use_hit_impact:
+                    for sev in scaled_ev_by_frame.get(f, []):
+                        snorm = sev["snorm"]
+                        if sev["type"] == "bounce":
+                            if self.use_dust:
+                                self.particles.emit(sev["x"], sev["y"], n=22,
+                                                    kind="bounce", speed_norm=snorm)
+                        elif sev["type"] == "hit":
+                            if self.use_hit_impact:
+                                dvec = sev["dir_vec"]
+                                self.particles.emit(
+                                    sev["x"], sev["y"], n=22,
+                                    kind="hit_directional" if dvec else "hit",
+                                    speed_norm=snorm, dir_vec=dvec,
+                                    racket_snorm=sev["racket_snorm"])
+                                self.hit_impacts.emit(
+                                    sev["x"], sev["y"], speed_norm=snorm,
+                                    racket_snorm=sev["racket_snorm"],
+                                    dir_vec=dvec or (1.0, 0.0))
+                            elif self.use_dust:
+                                self.particles.emit(sev["x"], sev["y"], n=16,
+                                                    kind="hit", speed_norm=snorm)
+                    self.particles.update_and_draw(frame)
+                    if self.use_hit_impact:
+                        self.hit_impacts.update_and_draw(frame)
+
+                # 5) 右上角战术 HUD 层: 迷你球台 / 球员站位雷达 / 回合连击与峰值球速
+                while (self.lp_idx < len(self.cur_landings_sorted)
+                       and self.cur_landings_sorted[self.lp_idx]["frame"] <= f):
+                    lp = self.cur_landings_sorted[self.lp_idx]
+                    rid = self.seg_rally_id_map.get((self.idx_seg, lp["frame"]))
+                    if self.cur_rally_id is not None and rid != self.cur_rally_id:
+                        self.cur_lp_so_far = []
+                    self.cur_rally_id = rid
+                    self.cur_lp_so_far.append(lp)
+                    self.lp_idx += 1
+
+                hud_bottom_y = None
+                if self.use_mini_table or self.use_mini_radar or self.use_score:
+                    if self.use_score:
+                        score_far, score_near = _score_at_frame(f)
+                    else:
+                        score_far, score_near = None, None
+                    hud_bottom_y = self.mini.draw(
+                        frame, self.cur_lp_so_far,
+                        show_landings=self.use_mini_table,
+                        show_radar=self.use_mini_radar,
+                        frame_players=frame_players,
+                        score_far=score_far, score_near=score_near)
+
+                if self.use_rally_counter and self.shot_groups:
+                    while (self.sg_idx + 1 < len(self.shot_groups)
+                           and f >= self.shot_groups[self.sg_idx + 1][0]):
+                        self.sg_idx += 1
+                        self.sg_shot_idx = 0
+                        self.cur_shot_count = 0
+                        self.cur_peak_kmh = 0.0
+                        self.rally_badge.reset()
+                    _glo, _ghi, sh_list = self.shot_groups[self.sg_idx]
+                    while self.sg_shot_idx < len(sh_list) and sh_list[self.sg_shot_idx][0] <= f:
+                        self.cur_shot_count += 1
+                        if sh_list[self.sg_shot_idx][1] > self.cur_peak_kmh:
+                            self.cur_peak_kmh = sh_list[self.sg_shot_idx][1]
+                        self.last_shot_frame = sh_list[self.sg_shot_idx][0]
+                        self.sg_shot_idx += 1
+
+                linger_ok = bool(self.use_rally_counter and self.shot_groups
+                                 and (f - self.last_shot_frame) <= badge_linger_frames)
+                eff_shots = self.cur_shot_count if linger_ok else 0
+                eff_peak = self.cur_peak_kmh if linger_ok else 0.0
+                eff_speed = (self.mini.last_speed_kmh
+                             if (self.use_mini_table and self.cur_lp_so_far) else 0.0)
+                show_shots_flag = bool(self.use_rally_counter and eff_shots >= 2)
+                show_speed_flag = bool(self.use_mini_table and eff_speed >= 3.0)
+                show_peak_flag = bool(self.use_rally_counter and eff_peak >= 15.0)
+                if show_shots_flag or show_speed_flag or show_peak_flag:
+                    self.rally_badge.draw(
+                        frame, eff_shots, peak_kmh=eff_peak,
+                        anchor_y=hud_bottom_y,
+                        last_speed_kmh=eff_speed,
+                        card_w=(self.mini.last_card_w if hud_bottom_y is not None else None),
+                        es=(self.mini.last_es if hud_bottom_y is not None else None),
+                        show_shots=show_shots_flag,
+                        show_speed=show_speed_flag,
+                        show_peak=show_peak_flag)
+
+                _apply_fade(frame, self.out_base_index + (f - self.s_f))
+                return frame
+
+        def _spawn_pipe(out_path):
+            ffmpeg_cmd = [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-thread_queue_size", "512",
+                "-f", "rawvideo", "-pix_fmt", "bgr24",
+                "-s", f"{out_w}x{out_h}", "-r", str(fps), "-i", "-",
+            ] + _enc_args(enc) + [out_path]
+            return subprocess.Popen(
+                ffmpeg_cmd, stdin=subprocess.PIPE, creationflags=_SUBPROC_FLAGS)
+
+        def _close_seq_proc(proc):
+            if proc is None or proc in seq_closed_procs:
+                return
+            seq_closed_procs.add(proc)
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                proc.wait()
+            except Exception:
+                pass
+
+        use_seq = bool(want_seq and shutil.which("ffmpeg"))
+        if want_seq and not use_seq:
+            log("⚠️ 未找到 ffmpeg, 顺序单遍渲染不可用, 回退逐段 seek")
+        if not use_seq:
+            if shutil.which("ffmpeg"):
+                try:
+                    pipe_proc = _spawn_pipe(silent_path)
+                    use_pipe = True
+                except Exception:
+                    use_pipe = False
+            if not use_pipe:
+                fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+                writer = cv2.VideoWriter(silent_path, fourcc, fps, (out_w, out_h))
+                if not writer.isOpened():
+                    raise RuntimeError("无法创建临时视频写入器")
+
+        pipe_method = ("顺序单遍读取 → ffmpeg pipe 直编" if use_seq else
+                       ("ffmpeg pipe 直编" if use_pipe else "cv2.VideoWriter"))
         log(f"🎬 渲染: {len(segments)} 个片段, 约 {total_render} 帧 @ {out_w}x{out_h} "
             f"{fps:.2f}fps [{pipe_method} → {enc}]  fx={fx_level}")
         if prepend_segments:
@@ -7876,10 +8188,23 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
         t_start = time.time()
         last_progress_time = t_start
         do_resize = (scale != 1.0)
-        badge_linger_frames = max(15, int(round(fps * 1.4)))
+
+        def _progress_tick():
+            nonlocal last_progress_time
+            now = time.time()
+            if written % 100 == 0 or written == total_render or (now - last_progress_time) >= 0.5:
+                elapsed = now - t_start
+                fps_render = written / elapsed if elapsed > 0 else 0
+                pct = written / total_render * 100 if total_render > 0 else 100
+                eta = (total_render - written) / fps_render if fps_render > 0 else 0
+                sys.stdout.write(
+                    f"\r  渲染进度: {written}/{total_render} ({pct:5.1f}%)"
+                    f" | {fps_render:6.1f} fps | ETA {eta:5.0f}s   ")
+                sys.stdout.flush()
+                last_progress_time = now
 
         def _write_frame_and_progress(frm):
-            nonlocal use_pipe, writer, written, last_progress_time
+            nonlocal use_pipe, writer, written
             if use_pipe:
                 try:
                     pipe_proc.stdin.write(frm.tobytes())
@@ -7902,246 +8227,184 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
             else:
                 writer.write(frm)
             written += 1
-            now = time.time()
-            if written % 100 == 0 or written == total_render or (now - last_progress_time) >= 0.5:
-                elapsed = now - t_start
-                fps_render = written / elapsed if elapsed > 0 else 0
-                pct = written / total_render * 100 if total_render > 0 else 100
-                eta = (total_render - written) / fps_render if fps_render > 0 else 0
-                sys.stdout.write(
-                    f"\r  渲染进度: {written}/{total_render} ({pct:5.1f}%)"
-                    f" | {fps_render:6.1f} fps | ETA {eta:5.0f}s   ")
-                sys.stdout.flush()
-                last_progress_time = now
+            _progress_tick()
 
-        def _build_seg_shot_groups(s_f, e_f, r_starts):
-            bounds = sorted(r_starts) if r_starts else [s_f]
-            groups = []
-            for bi, lo in enumerate(bounds):
-                hi = bounds[bi + 1] if (bi + 1 < len(bounds)) else (e_f + 1)
-                sh_list = build_rally_shots_in_window(events_sorted, ev_frames_sorted, lo, hi, fps)
-                groups.append((lo, hi, sh_list))
-            return groups
+        def _write_seq_frame(proc, path, frm):
+            nonlocal written
+            try:
+                proc.stdin.write(frm.tobytes())
+            except (BrokenPipeError, OSError) as e:
+                raise RuntimeError(f"ffmpeg 管道写入失败 ({path}): {e}")
+            written += 1
+            _progress_tick()
 
         def _render_segment_batch(seg_list, seg_landings_map, seg_rally_id_map,
                                   seg_rally_starts_map, fx_set,
                                   hit_impact_unfiltered=False):
-            hit_impacts.unfiltered = bool(hit_impact_unfiltered)
-            use_trail = ("trail" in fx_set) and (TRAIL_LEN > 0)
-            use_dust = ("dust" in fx_set)
-            use_hit_impact = ("hit_impact" in fx_set)
-            use_foot_dust = ("foot_dust" in fx_set)
-            use_mini_table = ("mini_table" in fx_set)
-            use_mini_radar = ("mini_radar" in fx_set)
-            use_score = ("score" in fx_set)
-            use_rally_counter = ("rally_counter" in fx_set)
-
-            score_rallies = sorted(
-                [r for r in (rallies or []) if r.get("score_start")],
-                key=lambda r: int(r.get("start_frame", 0)))
-            score_starts = [int(r.get("start_frame", 0)) for r in score_rallies]
-
-            def _score_at_frame(f_i):
-                idx = bisect.bisect_right(score_starts, f_i) - 1
-                if idx < 0 or not score_rallies:
-                    return 0, 0
-                r = score_rallies[idx]
-                sc = (r.get("score_end")
-                      if f_i >= int(r.get("end_frame", r.get("start_frame", 0)))
-                      else r.get("score_start"))
-                sc = sc or {"FAR": 0, "NEAR": 0}
-                return int(sc.get("FAR", 0)), int(sc.get("NEAR", 0))
-
+            """seek 模式: 逐段 cap.set 到片段起点再渲染。"""
+            nonlocal written
             for idx_seg, (s_f, e_f) in enumerate(seg_list):
+                out_base = written
+                seg_r = _SegRenderer(
+                    idx_seg, (s_f, e_f), seg_landings_map, seg_rally_id_map,
+                    seg_rally_starts_map, fx_set, hit_impact_unfiltered, out_base)
                 cap.set(cv2.CAP_PROP_POS_FRAMES, s_f)
-                trail = deque(maxlen=TRAIL_LEN) if use_trail else deque()
-                last_trail_f = None
-                # 切换剪辑片段时清空上一段残留状态, 防止跨镜头特效串场
-                particles.particles.clear()
-                hit_impacts.impacts.clear()
-                foot_dust.reset()
-                mini.reset_breadcrumbs()
-                rally_badge.reset()
-
-                cur_landings_sorted = sorted(seg_landings_map.get(idx_seg, []),
-                                             key=lambda lp: lp["frame"])
-                lp_idx = 0
-                cur_lp_so_far = []
-                cur_rally_id = None
-
-                r_starts_seg = sorted((seg_rally_starts_map or {}).get(idx_seg, []))
-                r_start_set = set(r_starts_seg)
-                shot_groups = (_build_seg_shot_groups(s_f, e_f, r_starts_seg)
-                               if use_rally_counter else [])
-                sg_idx = 0
-                sg_shot_idx = 0
-                cur_shot_count = 0
-                cur_peak_kmh = 0.0
-                last_shot_frame = -10 ** 9
-
                 for f in range(s_f, e_f + 1):
                     ret, frame = cap.read()
                     if not ret:
                         break
                     if do_resize:
                         frame = cv2.resize(frame, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
-
-                    # 片段内部跨越导播切镜点时, 立即清空依赖旧视角的空间状态缓存
-                    if cut_frames and f in cut_frames and f > s_f:
-                        trail.clear()
-                        last_trail_f = None
-                        particles.particles.clear()
-                        hit_impacts.impacts.clear()
-                        foot_dust.reset()
-                        mini.reset_breadcrumbs()
-
-                    # 新回合起点边界重置小地图面包屑与落点组
-                    if f in r_start_set and f > s_f:
-                        mini.reset_breadcrumbs()
-
-                    frame_players = players_by_frame.get(f)
-
-                    # 1) 地面层: 急停救球脚底擦地微尘
-                    if use_foot_dust:
-                        quad_cur = _table_quad_at(f)
-                        quad_cur_out = (np.asarray(quad_cur, dtype=np.float32) * scale
-                                        if quad_cur is not None else None)
-                        foot_dust.maybe_emit(f, frame_players, scale=scale,
-                                             table_quad=quad_cur_out)
-                        foot_dust.update_and_draw(frame, table_quad=quad_cur_out)
-
-                    # 2) 乒乓球彗星残影层
-                    if use_trail:
-                        if f in scaled_track:
-                            pt = scaled_track[f]
-                            if last_trail_f is not None and (
-                                (f - last_trail_f) > 1
-                                or (trail and math.hypot(pt[0] - trail[-1][0],
-                                                         pt[1] - trail[-1][1]) > max_trail_step)
-                            ):
-                                trail.clear()
-                            trail.append(pt)
-                            last_trail_f = f
-                        elif trail:
-                            trail.popleft()
-                            if not trail:
-                                last_trail_f = None
-                        if len(trail) >= 2:
-                            st = ball_speed_table.get(f)
-                            snorm = st["norm"] if st else 0.3
-                            trail_renderer.draw(frame, smooth_trail(list(trail)), speed_norm=snorm)
-
-                    # 4) 触球与落台接触反馈层: 灰尘粒子 + 定向爆尘与重板瞬光
-                    if use_dust or use_hit_impact:
-                        for sev in scaled_ev_by_frame.get(f, []):
-                            snorm = sev["snorm"]
-                            if sev["type"] == "bounce":
-                                if use_dust:
-                                    particles.emit(sev["x"], sev["y"], n=22,
-                                                   kind="bounce", speed_norm=snorm)
-                            elif sev["type"] == "hit":
-                                if use_hit_impact:
-                                    dvec = sev["dir_vec"]
-                                    particles.emit(
-                                        sev["x"], sev["y"], n=22,
-                                        kind="hit_directional" if dvec else "hit",
-                                        speed_norm=snorm, dir_vec=dvec,
-                                        racket_snorm=sev["racket_snorm"])
-                                    hit_impacts.emit(
-                                        sev["x"], sev["y"], speed_norm=snorm,
-                                        racket_snorm=sev["racket_snorm"],
-                                        dir_vec=dvec or (1.0, 0.0))
-                                elif use_dust:
-                                    particles.emit(sev["x"], sev["y"], n=16,
-                                                   kind="hit", speed_norm=snorm)
-                        particles.update_and_draw(frame)
-                        if use_hit_impact:
-                            hit_impacts.update_and_draw(frame)
-
-                    # 5) 右上角战术 HUD 层: 迷你球台 / 球员站位雷达 / 回合连击与峰值球速
-                    while lp_idx < len(cur_landings_sorted) and cur_landings_sorted[lp_idx]["frame"] <= f:
-                        lp = cur_landings_sorted[lp_idx]
-                        rid = seg_rally_id_map.get((idx_seg, lp["frame"]))
-                        if cur_rally_id is not None and rid != cur_rally_id:
-                            cur_lp_so_far = []
-                        cur_rally_id = rid
-                        cur_lp_so_far.append(lp)
-                        lp_idx += 1
-
-                    hud_bottom_y = None
-                    if use_mini_table or use_mini_radar or use_score:
-                        if use_score:
-                            score_far, score_near = _score_at_frame(f)
-                        else:
-                            score_far, score_near = None, None
-                        hud_bottom_y = mini.draw(
-                            frame, cur_lp_so_far,
-                            show_landings=use_mini_table,
-                            show_radar=use_mini_radar,
-                            frame_players=frame_players,
-                            score_far=score_far, score_near=score_near)
-
-                    if use_rally_counter and shot_groups:
-                        while sg_idx + 1 < len(shot_groups) and f >= shot_groups[sg_idx + 1][0]:
-                            sg_idx += 1
-                            sg_shot_idx = 0
-                            cur_shot_count = 0
-                            cur_peak_kmh = 0.0
-                            rally_badge.reset()
-                        _glo, _ghi, sh_list = shot_groups[sg_idx]
-                        while sg_shot_idx < len(sh_list) and sh_list[sg_shot_idx][0] <= f:
-                            cur_shot_count += 1
-                            if sh_list[sg_shot_idx][1] > cur_peak_kmh:
-                                cur_peak_kmh = sh_list[sg_shot_idx][1]
-                            last_shot_frame = sh_list[sg_shot_idx][0]
-                            sg_shot_idx += 1
-
-                    linger_ok = bool(use_rally_counter and shot_groups and (f - last_shot_frame) <= badge_linger_frames)
-                    eff_shots = cur_shot_count if linger_ok else 0
-                    eff_peak = cur_peak_kmh if linger_ok else 0.0
-                    eff_speed = mini.last_speed_kmh if (use_mini_table and cur_lp_so_far) else 0.0
-                    show_shots_flag = bool(use_rally_counter and eff_shots >= 2)
-                    show_speed_flag = bool(use_mini_table and eff_speed >= 3.0)
-                    show_peak_flag = bool(use_rally_counter and eff_peak >= 15.0)
-                    if show_shots_flag or show_speed_flag or show_peak_flag:
-                        rally_badge.draw(
-                            frame, eff_shots, peak_kmh=eff_peak,
-                            anchor_y=hud_bottom_y,
-                            last_speed_kmh=eff_speed,
-                            card_w=(mini.last_card_w if hud_bottom_y is not None else None),
-                            es=(mini.last_es if hud_bottom_y is not None else None),
-                            show_shots=show_shots_flag,
-                            show_speed=show_speed_flag,
-                            show_peak=show_peak_flag)
-
-                    _apply_fade(frame, written)
+                    seg_r.render(f, frame)
                     _write_frame_and_progress(frame)
 
-        # — 前置精彩回合 (黑幕前: 使用 prepend_fx_set, 默认全特效) —
-        if prepend_segments:
-            prepend_landing_by_seg, prepend_landing_rally_id = build_landing_rally_index(
-                prepend_segments, prepend_rally_starts_by_seg or {},
-                landing_all, debug=False, cut_frames=cut_frames)
-            log(f"🎬 渲染前置精彩回合: {len(prepend_segments)} 段")
-            _render_segment_batch(prepend_segments, prepend_landing_by_seg,
-                                  prepend_landing_rally_id,
-                                  prepend_rally_starts_by_seg or {},
-                                  prepend_fx_set,
-                                  hit_impact_unfiltered=True)
-            # 黑幕间隔
-            for _ in range(black_frame_count):
-                _write_frame_and_progress(black_img)
+        def _render_sequential_all():
+            """顺序单遍模式: 源视频按时间顺序解码一次, 所有片段按源帧顺序截取渲染,
+            前一阶段/正片结果写临时片段, 最后按输出顺序无损 concat 拼接。"""
+            nonlocal written
+            jobs = []
+            pre_bases = []
+            acc = 0
+            for s, e in (prepend_segments or []):
+                pre_bases.append(acc)
+                acc += e - s + 1
+            for i, (s, e) in enumerate(prepend_segments or []):
+                jobs.append({
+                    "kind": "pre", "idx": i, "s": int(s), "e": int(e),
+                    "landings": prepend_landing_by_seg,
+                    "rally_ids": prepend_landing_rally_id,
+                    "rally_starts": prepend_rally_starts_by_seg or {},
+                    "fx_set": prepend_fx_set, "unfiltered": True,
+                    "out_base": pre_bases[i],
+                    "path": os.path.join(tmp_dir, f"chunk_pre_{i:03d}.mp4"),
+                })
+            main_bases = []
+            acc = prepend_frame_count + black_frame_count
+            for s, e in segments:
+                main_bases.append(acc)
+                acc += e - s + 1
+            main_path = os.path.join(tmp_dir, "chunk_main.mp4")
+            for i, (s, e) in enumerate(segments):
+                jobs.append({
+                    "kind": "main", "idx": i, "s": int(s), "e": int(e),
+                    "landings": landing_by_seg,
+                    "rally_ids": landing_rally_id,
+                    "rally_starts": rally_starts_by_seg or {},
+                    "fx_set": main_fx_set,
+                    "unfiltered": bool(getattr(args, "hit_impact_all", False)),
+                    "out_base": main_bases[i],
+                    "path": main_path,
+                })
+            jobs.sort(key=lambda j: (j["s"], j["e"], 0 if j["kind"] == "pre" else 1))
+
+            main_proc = None
+            if any(j["kind"] == "main" for j in jobs):
+                main_proc = _spawn_pipe(main_path)
+                seq_open_writers.append(main_proc)
+                # 主剪辑输出在拼接映射中位于前置集锦之后, 黑幕帧先写进主片段头部
+                for _ in range(black_frame_count):
+                    _write_seq_frame(main_proc, main_path, black_img)
+
+            active = []
+            job_ptr = 0
+            max_end = max((j["e"] for j in jobs), default=-1)
+            for f in range(0, max_end + 1):
+                while job_ptr < len(jobs) and jobs[job_ptr]["s"] <= f:
+                    job = jobs[job_ptr]
+                    job_ptr += 1
+                    renderer = _SegRenderer(
+                        job["idx"], (job["s"], job["e"]), job["landings"],
+                        job["rally_ids"], job["rally_starts"], job["fx_set"],
+                        job["unfiltered"], job["out_base"])
+                    if job["kind"] == "main":
+                        proc = main_proc
+                    else:
+                        proc = _spawn_pipe(job["path"])
+                        seq_open_writers.append(proc)
+                    active.append({"job": job, "renderer": renderer, "proc": proc})
+                if active:
+                    if not cap.grab():
+                        break
+                    ok, frame = cap.retrieve()
+                    if not ok:
+                        break
+                    if do_resize:
+                        frame = cv2.resize(frame, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
+                    n_act = len(active)
+                    for ai, ent in enumerate(active):
+                        frm = frame if ai == n_act - 1 else frame.copy()
+                        ent["renderer"].render(f, frm)
+                        _write_seq_frame(ent["proc"], ent["job"]["path"], frm)
+                    ended = [ent for ent in active if ent["job"]["e"] <= f]
+                    for ent in ended:
+                        if ent["job"]["kind"] == "pre":
+                            _close_seq_proc(ent["proc"])
+                        active.remove(ent)
+                else:
+                    if not cap.grab():
+                        break
+
+            for proc in seq_open_writers:
+                _close_seq_proc(proc)
+
+            chunk_paths = []
+            if prepend_segments:
+                chunk_paths.extend(
+                    os.path.join(tmp_dir, f"chunk_pre_{i:03d}.mp4")
+                    for i in range(len(prepend_segments)))
+            if segments:
+                chunk_paths.append(main_path)
+            missing = [p for p in chunk_paths
+                       if (not os.path.isfile(p)) or os.path.getsize(p) == 0]
+            if missing:
+                raise RuntimeError(f"顺序渲染临时片段缺失: {[os.path.basename(p) for p in missing]}")
+            if len(chunk_paths) == 1:
+                os.replace(chunk_paths[0], silent_path)
+            elif chunk_paths:
+                list_path = os.path.join(tmp_dir, "concat_list.txt")
+                with open(list_path, "w", encoding="utf-8") as f_list:
+                    for p in chunk_paths:
+                        ap = os.path.abspath(p).replace("\\", "/").replace("'", "'\\''")
+                        f_list.write(f"file '{ap}'\n")
+                concat_cmd = [
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
+                    "-f", "concat", "-safe", "0", "-i", list_path,
+                    "-c", "copy", "-movflags", "+faststart", silent_path,
+                ]
+                r = subprocess.run(concat_cmd, capture_output=True, text=True,
+                                   creationflags=_SUBPROC_FLAGS)
+                if r.returncode != 0:
+                    raise RuntimeError(f"顺序渲染片段拼接失败: {(r.stderr or '').strip()}")
+
+        # — 顺序单遍 / 逐段 seek 两条渲染路径 —
+        if use_seq:
+            log(f"🎬 顺序单遍渲染: 前置 {len(prepend_segments or [])} 段 + 正片 {len(segments)} 段")
+            _render_sequential_all()
             sys.stdout.write("\n")
             sys.stdout.flush()
-            log(f"⏯️  前置 {len(prepend_segments)} 段 + 黑幕 {black_gap_sec}s 完成, "
-                f"进入全顺序视频")
+        else:
+            # — 前置精彩回合 (黑幕前: 使用 prepend_fx_set, 默认全特效) —
+            if prepend_segments:
+                log(f"🎬 渲染前置精彩回合: {len(prepend_segments)} 段")
+                _render_segment_batch(prepend_segments, prepend_landing_by_seg,
+                                      prepend_landing_rally_id,
+                                      prepend_rally_starts_by_seg or {},
+                                      prepend_fx_set,
+                                      hit_impact_unfiltered=True)
+                # 黑幕间隔
+                for _ in range(black_frame_count):
+                    _write_frame_and_progress(black_img)
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+                log(f"⏯️  前置 {len(prepend_segments)} 段 + 黑幕 {black_gap_sec}s 完成, "
+                    f"进入全顺序视频")
 
-        # — 全局主剪辑 (黑幕后: 使用 main_fx_set, 默认仅保留经典三件套) —
-        _render_segment_batch(segments, landing_by_seg, landing_rally_id,
-                              rally_starts_by_seg or {}, main_fx_set,
-                              hit_impact_unfiltered=bool(getattr(args, "hit_impact_all", False)))
-        sys.stdout.write("\n")
-        sys.stdout.flush()
+            # — 全局主剪辑 (黑幕后: 使用 main_fx_set, 默认仅保留经典三件套) —
+            _render_segment_batch(segments, landing_by_seg, landing_rally_id,
+                                  rally_starts_by_seg or {}, main_fx_set,
+                                  hit_impact_unfiltered=bool(getattr(args, "hit_impact_all", False)))
+            sys.stdout.write("\n")
+            sys.stdout.flush()
         elapsed_total = time.time() - t_start
         log(f"✅ 无声视频渲染完成: {written} 帧, 耗时 {elapsed_total:.1f}s "
             f"({written / max(elapsed_total, 1e-6):.1f} fps)")
@@ -8157,12 +8420,14 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
                 pipe_proc.wait()
             except Exception:
                 pass
+        for proc in seq_open_writers:
+            _close_seq_proc(proc)
         if writer is not None:
             writer.release()
 
     try:
         finalize_output(args, silent_path, segments, fps, written, tmp_dir,
-                        already_encoded=use_pipe, enc=enc,
+                        already_encoded=(use_seq or use_pipe), enc=enc,
                         prepend_segments=prepend_segments,
                         black_gap_sec=black_gap_sec if prepend_segments else 0.0)
     finally:
