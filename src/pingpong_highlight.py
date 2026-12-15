@@ -8721,7 +8721,7 @@ def main():
     if args.debug:
         log(f"统一球半径: {ball_radius:.1f}px (样本 {radius_samples})")
     log(f"   {len(frames)} 条帧记录")
-    weak_ball_conf = max(0.10, float(args.ball_conf) - 0.25)
+    weak_ball_conf = min(0.10, float(args.ball_conf) - 0.25)
     weak_ball_cands = gather_weak_ball_candidates(frames, args.ball_conf, weak_ball_conf)
 
     cam_timeline = detect_camera_timeline(frames, total_frames, (in_h, in_w), fps, args)
