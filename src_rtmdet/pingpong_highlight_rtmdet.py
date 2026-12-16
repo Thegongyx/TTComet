@@ -1338,16 +1338,26 @@ def _extract_neighbor_table_zones(sample_frames, main_quad, img_hw, debug=False)
 
     raw_boxes = []
     for fr in sample_frames:
+        frame_boxes = []
         for det in fr.get("detections", []):
             if det.get("class") != "table" or det.get("confidence", 0.0) < TABLE_CONF:
                 continue
             b = det.get("bbox")
             if not b or len(b) != 4:
                 continue
-            bx1, by1, bx2, by2 = float(b[0]), float(b[1]), float(b[2]), float(b[3])
+            try:
+                bx1, by1, bx2, by2 = float(b[0]), float(b[1]), float(b[2]), float(b[3])
+            except (TypeError, ValueError):
+                continue
             bw, bh = bx2 - bx1, by2 - by1
             if bw < 20.0 or bh < 6.0:
                 continue
+            frame_boxes.append((bx1, by1, bx2, by2))
+        # 同帧只有一张球台检测时不存在邻台, 不能把该球台自身在不同帧的位置漂移当成邻台
+        if len(frame_boxes) < 2:
+            continue
+        for bx1, by1, bx2, by2 in frame_boxes:
+            bw, bh = bx2 - bx1, by2 - by1
             bcx, bcy = 0.5 * (bx1 + bx2), 0.5 * (by1 + by2)
             # 中心在主球台内或与主球台包围盒高度重叠的视为主球台自身
             dist_mq = cv2.pointPolygonTest(main_quad.reshape(-1, 1, 2), (bcx, bcy), True)
@@ -2147,6 +2157,10 @@ def run_multi_camera_track_and_events(cam_timeline, ball_cands, fps, in_w, in_h,
         sh_main = recover_weak_ball_points(
             sh_main, weak_ball_cands, fps, in_w, in_h,
             table_geo=geo, debug=args.debug)
+        sh_main = merge_weak_short_tracks(
+            sh_main, sh_cands, weak_ball_cands, fps, in_w, in_h,
+            table_geo=geo, max_jump_ratio=args.max_jump_ratio,
+            frame_lo=s_f, frame_hi=e_f, debug=args.debug)
         if not sh_main:
             continue
 
@@ -2396,6 +2410,299 @@ def recover_weak_ball_points(main_track, weak_cands, fps, frame_w, frame_h,
         log(f"  🛟 低置信球补救: 找回 {n_added} 帧漏检球点")
     elif debug:
         log("  🛟 低置信球补救: 未找到可采纳的漏检球点")
+    return main_track
+
+
+def merge_weak_short_tracks(main_track, ball_cands, weak_cands, fps, frame_w, frame_h,
+                            table_geo=None, max_jump_ratio=0.10,
+                            frame_lo=None, frame_hi=None, debug=False):
+    """允许 1~2 个高置信球点 + 多个低置信球点组成短轨迹, 并在与主轨迹端点
+    存在击球方向反转(或平滑衔接)时按击球前后分段合并回主轨迹。"""
+    if not main_track or not ball_cands or fps <= 0:
+        return main_track
+    diag = math.hypot(frame_w, frame_h)
+    if frame_lo is None:
+        frame_lo = -10 ** 9
+    if frame_hi is None:
+        frame_hi = 10 ** 9
+    corridor = table_geo.get("corridor") if table_geo else None
+    main_keys = sorted(main_track.keys())
+    main_set = set(main_keys)
+
+    def _minor(b):
+        if not b or len(b) < 4:
+            return None
+        try:
+            return max(1.0, min(abs(float(b[2]) - float(b[0])),
+                                abs(float(b[3]) - float(b[1]))))
+        except (TypeError, ValueError):
+            return None
+
+    def _in_area(x, y):
+        if corridor is not None and not _point_in_corridor((x, y), corridor):
+            return False
+        return True
+
+    all_minors = []
+    for k in main_keys:
+        v = main_track[k]
+        mb = _minor(v[3] if len(v) > 3 else None)
+        if mb is not None:
+            all_minors.append(mb)
+    global_med_b = float(np.median(all_minors)) if all_minors else None
+
+    def _local_med_b(f):
+        if global_med_b is None:
+            return None
+        span = max(2, int(round(fps * 0.4)))
+        lo = bisect.bisect_left(main_keys, f - span)
+        hi = bisect.bisect_right(main_keys, f + span)
+        vals = []
+        for k in main_keys[lo:hi]:
+            v = main_track[k]
+            mb = _minor(v[3] if len(v) > 3 else None)
+            if mb is not None:
+                vals.append(mb)
+        return float(np.median(vals)) if vals else global_med_b
+
+    mixed = defaultdict(list)
+    for fidx, cands in ball_cands or []:
+        fidx = int(fidx)
+        if fidx in main_set or fidx < frame_lo or fidx > frame_hi:
+            continue
+        for cd in cands or []:
+            if len(cd) < 4:
+                continue
+            mixed[fidx].append((float(cd[0]), float(cd[1]), float(cd[2]), cd[3], True))
+    for fidx, cands in (weak_cands or {}).items():
+        fidx = int(fidx)
+        if fidx in main_set or fidx < frame_lo or fidx > frame_hi:
+            continue
+        for cd in cands or []:
+            if len(cd) < 4:
+                continue
+            mixed[fidx].append((float(cd[0]), float(cd[1]), float(cd[2]), cd[3], False))
+    if not mixed:
+        return main_track
+
+    max_link_gap = max(4, int(round(fps * 0.30)))
+    max_pred_tol = max(32.0, diag * 0.022)
+    max_seed_jump = max(60.0, diag * min(0.20, max(0.05, float(max_jump_ratio) * 2.0)))
+    max_speed = max(140.0, diag * max(0.08, float(max_jump_ratio)))
+    max_chain_span = max(5, int(round(fps * 0.60)))
+    max_chain_pts = max_chain_span + 1
+    line_tol = max(30.0, diag * 0.025)
+
+    def _pick(f, px, py, tol, ref_b):
+        best = None
+        for cand in mixed.get(f, []):
+            cx, cy, conf, b, is_high = cand
+            if not _in_area(cx, cy):
+                continue
+            mb = _minor(b)
+            if ref_b is not None and mb is not None:
+                ratio = mb / max(ref_b, 1.0)
+                if ratio < 0.40 or ratio > 2.6:
+                    continue
+            dist = math.hypot(cx - px, cy - py)
+            if dist > tol:
+                continue
+            cost = dist + 18.0 * (1.0 - conf) + (0.0 if is_high else 4.0)
+            if best is None or cost < best[0]:
+                best = (cost, cand)
+        return best[1] if best is not None else None
+
+    def _extend_forward(chain, ref_b):
+        while len(chain) < max_chain_pts:
+            last_f, lx, ly, _, _, _ = chain[-1]
+            if len(chain) >= 2:
+                pf, px0, py0 = chain[-2][0], chain[-2][1], chain[-2][2]
+                df = max(1, last_f - pf)
+                vx, vy = (lx - px0) / df, (ly - py0) / df
+            else:
+                vx = vy = None
+            found = None
+            for step in (1, 2):
+                f = last_f + step
+                if f in main_set or f < frame_lo or f > frame_hi:
+                    break
+                if f - chain[0][0] > max_chain_span:
+                    break
+                if vx is not None:
+                    px, py = lx + vx * step, ly + vy * step
+                    tol = max_pred_tol + 4.0 * step
+                else:
+                    px, py = lx, ly
+                    tol = max_seed_jump
+                cand = _pick(f, px, py, tol, ref_b)
+                if cand is not None:
+                    found = (f, cand)
+                    break
+            if found is None:
+                break
+            f, cand = found
+            chain.append((f, cand[0], cand[1], cand[2], cand[3], cand[4]))
+        return chain
+
+    def _extend_backward(chain, ref_b):
+        while len(chain) < max_chain_pts:
+            first_f, fx, fy, _, _, _ = chain[0]
+            if len(chain) >= 2:
+                nf, nx0, ny0 = chain[1][0], chain[1][1], chain[1][2]
+                df = max(1, nf - first_f)
+                vx, vy = (nx0 - fx) / df, (ny0 - fy) / df
+            else:
+                vx = vy = None
+            found = None
+            for step in (1, 2):
+                f = first_f - step
+                if f in main_set or f < frame_lo or f > frame_hi:
+                    break
+                if chain[-1][0] - f > max_chain_span:
+                    break
+                if vx is not None:
+                    px, py = fx - vx * step, fy - vy * step
+                    tol = max_pred_tol + 4.0 * step
+                else:
+                    px, py = fx, fy
+                    tol = max_seed_jump
+                cand = _pick(f, px, py, tol, ref_b)
+                if cand is not None:
+                    found = (f, cand)
+                    break
+            if found is None:
+                break
+            f, cand = found
+            chain.insert(0, (f, cand[0], cand[1], cand[2], cand[3], cand[4]))
+        return chain
+
+    seeds = []
+    for f in sorted(mixed):
+        for cand in mixed[f]:
+            if cand[4]:
+                seeds.append((f, cand))
+    if not seeds:
+        return main_track
+
+    used_points = []
+
+    def _point_used(f, cand):
+        cx, cy = cand[0], cand[1]
+        return any(uf == f and math.hypot(cx - ux, cy - uy) < 15.0
+                   for uf, ux, uy in used_points)
+
+    def _dir(a, b):
+        df = b[0] - a[0]
+        if df <= 0:
+            return None
+        return ((b[1] - a[1]) / df, (b[2] - a[2]) / df)
+
+    def _is_reversal(v1, v2):
+        if v1 is None or v2 is None:
+            return False
+        vx1, vy1 = v1
+        vx2, vy2 = v2
+        if vx1 * vx2 < 0 and abs(vx1) > 2.0 and abs(vx2) > 2.0:
+            return True
+        if (vy1 > 0.5 and vy2 < -0.5) or (vy1 < -0.5 and vy2 > 0.5):
+            return True
+        return False
+
+    n_added = 0
+    n_tracks = 0
+    for sf, sc in sorted(seeds, key=lambda x: (x[0], -x[1][2])):
+        if sf in main_set or _point_used(sf, sc):
+            continue
+        ref_b = _local_med_b(sf)
+        chain = [(sf, sc[0], sc[1], sc[2], sc[3], True)]
+        chain = _extend_forward(chain, ref_b)
+        chain = _extend_backward(chain, ref_b)
+        n_high = sum(1 for p in chain if p[5])
+        n_weak = len(chain) - n_high
+        if not (1 <= n_high <= 2 and n_weak >= 2 and len(chain) >= 3):
+            continue
+        if any(chain[i + 1][0] - chain[i][0] > 2 for i in range(len(chain) - 1)):
+            continue
+        ok_speed = True
+        for i in range(len(chain) - 1):
+            df = max(1, chain[i + 1][0] - chain[i][0])
+            if math.hypot(chain[i + 1][1] - chain[i][1],
+                          chain[i + 1][2] - chain[i][2]) / df > max_speed:
+                ok_speed = False
+                break
+        if not ok_speed:
+            continue
+        for p in chain:
+            used_points.append((p[0], p[1], p[2]))
+
+        first_f, last_f = chain[0][0], chain[-1][0]
+        x0, y0 = chain[0][1], chain[0][2]
+        x1, y1 = chain[-1][1], chain[-1][2]
+        tv_start = _dir(chain[0], chain[1])
+        tv_end = _dir(chain[-2], chain[-1])
+        merged_ok = False
+
+        before_idx = bisect.bisect_left(main_keys, first_f) - 1
+        if before_idx >= 0:
+            bf = main_keys[before_idx]
+            gap = first_f - bf
+            if 1 <= gap <= max_link_gap:
+                bx, by = float(main_track[bf][0]), float(main_track[bf][1])
+                mv = None
+                if before_idx - 1 >= 0:
+                    pm = main_keys[before_idx - 1]
+                    dfm = bf - pm
+                    if 0 < dfm <= max(3, int(round(fps * 0.12))):
+                        mv = ((bx - float(main_track[pm][0])) / dfm,
+                              (by - float(main_track[pm][1])) / dfm)
+                if math.hypot(x0 - bx, y0 - by) / gap <= max_speed:
+                    if _is_reversal(mv, tv_start):
+                        merged_ok = True
+                    elif mv is not None:
+                        predx, predy = bx + mv[0] * gap, by + mv[1] * gap
+                        if math.hypot(x0 - predx, y0 - predy) <= line_tol:
+                            merged_ok = True
+
+        if not merged_ok:
+            after_idx = bisect.bisect_right(main_keys, last_f)
+            if after_idx < len(main_keys):
+                af = main_keys[after_idx]
+                gap = af - last_f
+                if 1 <= gap <= max_link_gap:
+                    ax, ay = float(main_track[af][0]), float(main_track[af][1])
+                    mv = None
+                    if after_idx + 1 < len(main_keys):
+                        nm = main_keys[after_idx + 1]
+                        dfm = nm - af
+                        if 0 < dfm <= max(3, int(round(fps * 0.12))):
+                            mv = ((float(main_track[nm][0]) - ax) / dfm,
+                                  (float(main_track[nm][1]) - ay) / dfm)
+                    if math.hypot(x1 - ax, y1 - ay) / gap <= max_speed:
+                        if _is_reversal(mv, tv_end):
+                            merged_ok = True
+                        elif mv is not None:
+                            predx, predy = ax - mv[0] * gap, ay - mv[1] * gap
+                            if math.hypot(x1 - predx, y1 - predy) <= line_tol:
+                                merged_ok = True
+
+        if not merged_ok:
+            continue
+        seg_added = 0
+        for p in chain:
+            f = p[0]
+            if f in main_set or f in main_track:
+                continue
+            main_track[f] = (p[1], p[2], p[3], p[4])
+            main_set.add(f)
+            bisect.insort(main_keys, f)
+            n_added += 1
+            seg_added += 1
+        if seg_added:
+            n_tracks += 1
+    if n_added:
+        log(f"  🛟 低置信短轨迹合并: 新增 {n_tracks} 段 / {n_added} 帧")
+    elif debug:
+        log("  🛟 低置信短轨迹合并: 未找到可合并短轨迹")
     return main_track
 
 
@@ -3438,8 +3745,9 @@ def build_main_ball_track(ball_cands, fps, frame_w, frame_h, table_geo=None, deb
         if n < 3:
             return 0.0
         min_d, frac_nb, _ = _track_main_table_stats(pts)
-        # 绝大部分点落在隔壁球台空域且从未接触主球台的轨迹直接判 0 分
-        if main_quad is not None:
+        # 仅有邻台空域信息(确实检测到多张球台)时才需要主台亲和淘汰;
+        # 单球台场景中球飞得高/近景机位球台 quad 很扁时远离 quad 是正常的, 不能判 0 分
+        if main_quad is not None and neighbor_zones:
             if frac_nb >= 0.45 and min_d > max(20.0, 0.12 * mq_h):
                 return 0.0
             # 全程远离主球台面(如悬在挡板后方背景台或前景角落邻台)的孤立轨迹大幅降权/淘汰
@@ -3879,7 +4187,7 @@ def clean_ball_track_parabolic(main_track, fps, frame_w, frame_h, g_frame,
             if len(ss) < 3:
                 n_removed_orphan += len(ss)
                 continue
-            if quad is not None:
+            if quad is not None and neighbor_zones:
                 # 切断后若某一段全程悬在背景/侧边邻台而从未靠近主球台面, 直接整段丢弃
                 near_any = any(_near_table(main_track[k][0], main_track[k][1], max(50.0, 0.50 * mq_h))
                                for k in ss)
@@ -5726,7 +6034,7 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
             x0, y0, x1, y1 = float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3])
             w = max(10.0, x1 - x0)
             h = max(10.0, y1 - y0)
-            if (x0 - 0.15 * w) <= bx <= (x1 + 0.15 * w) and (y0 - 0.15 * h) <= by <= (y1 + 0.15 * h):
+            if (x0 - 0.05 * w) <= bx <= (x1 + 0.05 * w) and (y0 - 0.05 * h) <= by <= (y1 + 0.05 * h):
                 return True
         return False
 
@@ -8916,6 +9224,10 @@ def main():
         main_track = recover_weak_ball_points(
             main_track, weak_ball_cands, fps, in_w, in_h,
             table_geo=table_geo, debug=args.debug)
+        main_track = merge_weak_short_tracks(
+            main_track, ball_cands, weak_ball_cands, fps, in_w, in_h,
+            table_geo=table_geo, max_jump_ratio=args.max_jump_ratio,
+            debug=args.debug)
         log(f"   主轨迹净化后点数: {len(main_track)}")
 
         log("🧩 分段重力抛物线平滑 + 物理弹道补帧 ...")
