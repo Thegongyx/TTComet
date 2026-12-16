@@ -680,13 +680,38 @@ def estimate_ball_radius(frames):
                 continue
             if w <= 0 or h <= 0:
                 continue
-            r = (w + h) / 4.0
+            r = min(w, h) / 2.0
             if 1.5 <= r <= 60.0:
                 vals.append(r)
     if not vals:
         return 0.0, 0
     vals.sort()
     return float(np.median(np.asarray(vals, dtype=np.float64))), len(vals)
+
+
+def gather_ball_radius_from_track(main_track):
+    """从主球轨迹的检测框提取逐帧球半径 (输入分辨率 px): min(w, h) / 2。
+
+    只使用主轨迹上的真实检测点, 天然排除同帧背景球/误检球; 缺失帧由渲染端邻近回退。
+    """
+    out = {}
+    for fidx, v in (main_track or {}).items():
+        if not v or len(v) <= 3:
+            continue
+        b = v[3]
+        if not (isinstance(b, (list, tuple)) and len(b) == 4):
+            continue
+        try:
+            w = float(b[2]) - float(b[0])
+            h = float(b[3]) - float(b[1])
+        except (TypeError, ValueError):
+            continue
+        if w <= 0 or h <= 0:
+            continue
+        r = min(w, h) / 2.0
+        if 1.5 <= r <= 60.0:
+            out[int(fidx)] = float(r)
+    return out
 
 
 # =====================================================================
@@ -7677,8 +7702,9 @@ class ParticleSystem:
         self.intensity = intensity
 
     def emit(self, x, y, n=18, kind="bounce", speed_norm=0.3,
-             dir_vec=None, racket_snorm=0.0):
+             dir_vec=None, racket_snorm=0.0, ball_scale=1.0):
         n = int(round(n * self.intensity))
+        ball_scale = max(0.1, float(ball_scale or 1.0))
         base_col = speed_to_color(speed_norm)
         spd_scale = 1.0 + speed_norm * 1.6
         if kind == "hit_directional" and dir_vec is not None:
@@ -7696,7 +7722,7 @@ class ParticleSystem:
                 self.particles.append({
                     "x": x, "y": y, "vx": vx, "vy": vy,
                     "life": life, "maxlife": life,
-                    "size": np.random.uniform(1.1, 3.2 + speed_norm * 1.4),
+                    "size": np.random.uniform(1.1, 3.2 + speed_norm * 1.4) * ball_scale,
                     "color": warm_core,
                 })
             return
@@ -7714,7 +7740,7 @@ class ParticleSystem:
             life = np.random.randint(8, 20 + int(speed_norm * 12))
             self.particles.append({"x": x, "y": y, "vx": vx, "vy": vy,
                                    "life": life, "maxlife": life,
-                                   "size": np.random.uniform(1.0, 3.0 + speed_norm * 1.5),
+                                   "size": np.random.uniform(1.0, 3.0 + speed_norm * 1.5) * ball_scale,
                                    "color": color})
 
     def update_and_draw(self, frame):
@@ -7932,10 +7958,11 @@ class SpeedTrailRenderer:
         self._cache = {}
         self.intensity = intensity
 
-    def draw(self, frame, trail_pts, speed_norm=0.3):
+    def draw(self, frame, trail_pts, speed_norm=0.3, ball_scale=1.0):
         n = len(trail_pts)
         if n < 2:
             return
+        ball_scale = max(0.1, float(ball_scale or 1.0))
         h, w = frame.shape[:2]
         key = (h, w)
         if key not in self._cache:
@@ -7944,7 +7971,7 @@ class SpeedTrailRenderer:
         overlay, alpha_mask = self._cache[key]
         xs = [p[0] for p in trail_pts]
         ys = [p[1] for p in trail_pts]
-        pad = 16
+        pad = max(16, int(math.ceil(16 * max(1.0, ball_scale))))
         x0 = max(0, int(min(xs)) - pad)
         x1 = min(w, int(max(xs)) + pad + 1)
         y0 = max(0, int(min(ys)) - pad)
@@ -7952,7 +7979,7 @@ class SpeedTrailRenderer:
         alpha_mask[y0:y1, x0:x1] = 0.0
         overlay[y0:y1, x0:x1] = frame[y0:y1, x0:x1]
         trail_col = speed_to_color(speed_norm)
-        thick_scale = (1.0 + speed_norm * 1.8) * (2.0 / 3.0) * TRAIL_THICK_SCALE
+        thick_scale = (1.0 + speed_norm * 1.8) * (2.0 / 3.0) * TRAIL_THICK_SCALE * ball_scale
         for i in range(1, n):
             a = i / n
             alpha = (0.15 + 0.55 * a) * (0.85 + 0.15 * self.intensity) * TRAIL_ALPHA_SCALE
@@ -7971,7 +7998,7 @@ class SpeedTrailRenderer:
             blended = roi_f.astype(np.float32) * (1.0 - a3) + roi_o.astype(np.float32) * a3
             roi_f[:] = np.clip(blended + 0.5, 0, 255).astype(np.uint8)
         cx, cy = int(trail_pts[-1][0]), int(trail_pts[-1][1])
-        glow_r = int((3 + speed_norm * 9 * self.intensity) * (2.0 / 3.0))
+        glow_r = int((3 + speed_norm * 9 * self.intensity) * (2.0 / 3.0) * ball_scale)
         if speed_norm > 0.3 and glow_r >= 2:
             gy0, gy1 = max(0, cy - glow_r * 2), min(h, cy + glow_r * 2 + 1)
             gx0, gx1 = max(0, cx - glow_r * 2), min(w, cx + glow_r * 2 + 1)
@@ -8012,7 +8039,8 @@ def smooth_trail(points):
 def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
            in_w, in_h, fps, total_frames, ball_speed_table, pr_data=None,
            prepend_segments=None, prepend_rally_starts_by_seg=None,
-           black_gap_sec=1.0, cut_frames=None, cam_timeline=None, rallies=None):
+           black_gap_sec=1.0, cut_frames=None, cam_timeline=None, rallies=None,
+           ball_radius=0.0, ball_radius_by_frame=None):
     out_h = args.output_height or in_h
     out_w = int(round(in_w * out_h / in_h))
     if out_w % 2:
@@ -8020,6 +8048,35 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
     if out_h % 2:
         out_h += 1
     scale = out_w / in_w
+
+    # 特效尺寸按检测球半径缩放 (对齐 mobile fx_core): 1080p 典型球半径约 8px 为基准,
+    # ui_scale 与 mobile 一致限制在 [0.55, 2.2], 基础线宽/粒子再乘 ui_scale
+    ui_scale = _clamp(out_h / 1080.0, 0.55, 2.2)
+    fx_ref_r = max(2.0, 8.0 * ui_scale)
+    _rb_frames = sorted(ball_radius_by_frame.keys()) if ball_radius_by_frame else []
+    _rb_max_df = max(3, int(round(float(fps) * 0.2)))
+
+    def _ball_scale_at(f_i):
+        r = None
+        if ball_radius_by_frame:
+            r = ball_radius_by_frame.get(f_i)
+            if r is None and _rb_frames:
+                j = bisect.bisect_left(_rb_frames, f_i)
+                cand = None
+                if j < len(_rb_frames):
+                    cand = (_rb_frames[j] - f_i, ball_radius_by_frame[_rb_frames[j]])
+                if j > 0:
+                    df = f_i - _rb_frames[j - 1]
+                    rv = ball_radius_by_frame[_rb_frames[j - 1]]
+                    if cand is None or df < cand[0]:
+                        cand = (df, rv)
+                if cand is not None and cand[0] <= _rb_max_df:
+                    r = cand[1]
+        if (r is None or r <= 0) and ball_radius and ball_radius > 0:
+            r = ball_radius
+        if r is None or r <= 0:
+            return 1.0
+        return _clamp(float(r) * scale / fx_ref_r, 0.35, 4.0)
 
     def _table_quad_at(fi):
         """当前帧所属机位的球台四边形 (输入坐标系); 无球台镜头返回 None。"""
@@ -8244,6 +8301,8 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
                     self.mini.reset_breadcrumbs()
 
                 frame_players = players_by_frame.get(f)
+                ball_scale = _ball_scale_at(f)
+                ball_px_scale = ball_scale * ui_scale
 
                 # 1) 地面层: 急停救球脚底擦地微尘
                 if self.use_foot_dust:
@@ -8273,7 +8332,8 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
                     if len(self.trail) >= 2:
                         st = ball_speed_table.get(f)
                         snorm = st["norm"] if st else 0.3
-                        trail_renderer.draw(frame, smooth_trail(list(self.trail)), speed_norm=snorm)
+                        trail_renderer.draw(frame, smooth_trail(list(self.trail)),
+                                            speed_norm=snorm, ball_scale=ball_px_scale)
 
                 # 4) 触球与落台接触反馈层: 灰尘粒子 + 定向爆尘与重板瞬光
                 if self.use_dust or self.use_hit_impact:
@@ -8282,7 +8342,8 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
                         if sev["type"] == "bounce":
                             if self.use_dust:
                                 self.particles.emit(sev["x"], sev["y"], n=22,
-                                                    kind="bounce", speed_norm=snorm)
+                                                    kind="bounce", speed_norm=snorm,
+                                                    ball_scale=ball_px_scale)
                         elif sev["type"] == "hit":
                             if self.use_hit_impact:
                                 dvec = sev["dir_vec"]
@@ -8290,14 +8351,16 @@ def render(args, segments, rally_starts_by_seg, filled_track, events, table_geo,
                                     sev["x"], sev["y"], n=22,
                                     kind="hit_directional" if dvec else "hit",
                                     speed_norm=snorm, dir_vec=dvec,
-                                    racket_snorm=sev["racket_snorm"])
+                                    racket_snorm=sev["racket_snorm"],
+                                    ball_scale=ball_px_scale)
                                 self.hit_impacts.emit(
                                     sev["x"], sev["y"], speed_norm=snorm,
                                     racket_snorm=sev["racket_snorm"],
                                     dir_vec=dvec or (1.0, 0.0))
                             elif self.use_dust:
                                 self.particles.emit(sev["x"], sev["y"], n=16,
-                                                    kind="hit", speed_norm=snorm)
+                                                    kind="hit", speed_norm=snorm,
+                                                    ball_scale=ball_px_scale)
                     self.particles.update_and_draw(frame)
                     if self.use_hit_impact:
                         self.hit_impacts.update_and_draw(frame)
@@ -8930,6 +8993,7 @@ def main():
         assign_scores(rallies, log=log, debug=args.debug)
         cut_frames_for_render = cam_timeline["cut_frames"]
     log(f"   回合: {len(rallies)}, 事件: {len(events)}")
+    ball_radius_by_frame = gather_ball_radius_from_track(main_track)
     if args.debug:
         _src_counts = {}
         for _e in events:
@@ -9012,7 +9076,8 @@ def main():
            prepend_rally_starts_by_seg=top_rally_starts,
            black_gap_sec=args.highlight_black_gap,
            cut_frames=cut_frames_for_render,
-           cam_timeline=cam_timeline, rallies=rallies)
+           cam_timeline=cam_timeline, rallies=rallies,
+           ball_radius=ball_radius, ball_radius_by_frame=ball_radius_by_frame)
     log(f"🎉 完成! 输出: {args.output}")
 
 
