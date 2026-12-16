@@ -133,7 +133,7 @@ MODELS, MODEL_META, DEFAULT_MODEL = _resolve_models()
 MODEL_KINDS = {m["id"]: m.get("kind", "yolo") for m in MODEL_META}
 MODEL_DEFAULT_PARAMS = {m["id"]: (m.get("defaults") or {}) for m in MODEL_META}
 
-APP_VERSION = "0.4.5"
+APP_VERSION = "0.4.6"
 PROJECT_URL = "https://github.com/Thegongyx/TTComet"
 SUPPORT_URL = "https://ifdian.net/a/TTComet"
 
