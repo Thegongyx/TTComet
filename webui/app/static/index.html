@@ -668,7 +668,7 @@ function setFxSetValue(rec, val) {
 
 const PARAM_GROUPS = [
   { key: "model", items: [
-      { key: "model", type: "select", def: "s960", options: ["m960", "s960", "n960", "rd960"], optKey: "model." },
+      { key: "model", type: "select", def: "s960", options: ["m960", "s960", "n960"], optKey: "model." },
   ]},
   { key: "output", items: [
       { key: "cut", type: "checkbox", def: true, wide: true },
@@ -749,7 +749,7 @@ const PARAM_GROUPS = [
 ];
 
 const paramInputs = {};   // key -> { el, wrap, def, type, disabled, onlyWhenCut, disabledWhenPrependOff, ... }
-let MODEL_DEFAULTS = {};  // 模型 id -> { 参数名: 默认值 }（来自 /api/models，rd960 走 RTMDet 口径）
+let MODEL_DEFAULTS = {};  // 模型 id -> { 参数名: 默认值 }（来自 /api/models）
 
 /** 选中某个模型时，把它的默认阈值填进参数表（force=true 时覆盖当前值） */
 function applyModelDefaults(mid, force) {

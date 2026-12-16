@@ -33,7 +33,11 @@ APP = os.path.join(WEBUI, "app")
 datas = [
     (os.path.join(APP, "static"), "webui/app/static"),
     # 只打包加密资产（明文 .onnx/.py 不进 dist）；由 packaging/protect_assets.py 生成
-    *[(p, "webui/models") for p in glob.glob(os.path.join(WEBUI, "models", "*.onnx.enc"))],
+    *[(os.path.join(WEBUI, "models", n), "webui/models") for n in (
+        "m960n_fp16_nonms.onnx.enc",
+        "s960n_fp16_nonms.onnx.enc",
+        "n960n_fp16_nonms.onnx.enc",
+    ) if os.path.exists(os.path.join(WEBUI, "models", n))],
     *[(p, "src") for p in (
         os.path.join(ROOT, "src", "pingpong_highlight.py.enc"),
         os.path.join(ROOT, "src", "remove_watermark.py.enc"),
