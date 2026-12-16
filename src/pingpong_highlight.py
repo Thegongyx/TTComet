@@ -6130,6 +6130,10 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 if bh is not None:
                     current_rally["bounce_seen"] = True
                     no_bounce_last_frame = frame_idx
+            # 窗口内出现击球同样说明球仍在比赛中: 以最近击球帧为锚点, 延后无落点超时
+            if any(ev.get("type") == "hit"
+                   for ev in events_by_frame.get(frame_idx, [])):
+                no_bounce_last_frame = frame_idx
             # 无落点超时不依赖球是否被检测到: 球丢失(漏检/出画)期间同样计时
             if (bounce_halves and no_bounce_last_frame is not None and
                     frame_idx - no_bounce_last_frame >= NO_BOUNCE_FRAMES):
@@ -6185,7 +6189,7 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                             end_f = f
                             break
                 elif end_by_no_bounce:
-                    end_f = no_bounce_last_frame  # 回退到最后一次落点帧, 裁掉无落点空窗
+                    end_f = no_bounce_last_frame  # 回退到最后一次落点/击球帧, 裁掉无落点空窗
                 elif end_by_near_player:
                     # 结束点回退到「球开始贴人/消失」的那一帧, 剪掉捡球画面
                     end_f = max(current_rally["start_frame"], near_run_start)
