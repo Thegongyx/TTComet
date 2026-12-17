@@ -1724,6 +1724,27 @@ def _same_camera_table_view(ba, na, bb, nb, diag, nda=None, ndb=None):
     return False
 
 
+def _table_view_continuous(ba, bb, diag):
+    """判断相邻/短间隔两帧的球台框是否连续 (同一机位缓慢摇镜或变焦)。
+
+    真实导播切机位时球台框位置/尺度会突变; 缓慢平移或推拉镜头相邻帧 IoU 很高,
+    应沿用上一帧机位, 避免被静态聚类边界切成伪机位小镜头。
+    """
+    if ba is None or bb is None:
+        return False
+    iou = _bbox_iou_xyxy(ba, bb)
+    if iou >= 0.85:
+        return True
+    cxa, cya = 0.5 * (ba[0] + ba[2]), 0.5 * (ba[1] + ba[3])
+    cxb, cyb = 0.5 * (bb[0] + bb[2]), 0.5 * (bb[1] + bb[3])
+    wa, ha = max(1.0, ba[2] - ba[0]), max(1.0, ba[3] - ba[1])
+    wb, hb = max(1.0, bb[2] - bb[0]), max(1.0, bb[3] - bb[1])
+    if math.hypot(cxa - cxb, cya - cyb) <= 0.030 * diag:
+        if 0.84 <= (wa / wb) <= 1.19 and 0.84 <= (ha / hb) <= 1.19:
+            return True
+    return False
+
+
 def detect_camera_timeline(frames, total_frames, img_hw, fps, args):
     """基于检测日志识别导播视角切换与机位聚类。
 
@@ -1888,19 +1909,50 @@ def detect_camera_timeline(frames, total_frames, img_hw, fps, args):
 
     # 4) 逐帧归属标记 + 连续稳定平台校验
     raw_cam = np.full(n_total, -1, dtype=np.int32)
-    for fidx, t_list in frame_tables.items():
+    prev_f = -1
+    prev_cid = -1
+    prev_box = None
+    prev_net_d = None
+    max_cont_gap = max(2, int(round(fps * 0.5)))
+    for fidx in sorted(frame_tables.keys()):
         if fidx >= n_total:
             continue
+        t_list = frame_tables[fidx]
+        primary_box = t_list[0][1]
         net_b = frame_net.get(fidx)
         net_d = frame_net_dir.get(fidx)
-        # 优先匹配与该帧某个检测框同机位的最高频簇
-        best_cid = -1
-        for cid, cl in enumerate(non_coexist):
-            if any(_same_camera_table_view(b, net_b, cl["med_box"], cl["med_net"], diag,
-                                           nda=net_d, ndb=cl["med_net_dir"]) for _, b in t_list):
-                best_cid = cid
-                break
-        raw_cam[fidx] = best_cid
+        keep_prev = False
+        if prev_cid >= 0 and prev_box is not None and 0 < fidx - prev_f <= max_cont_gap:
+            if _table_view_continuous(prev_box, primary_box, diag):
+                dir_ok = True
+                if prev_net_d is not None and net_d is not None:
+                    if abs(prev_net_d[0] * net_d[0] + prev_net_d[1] * net_d[1]) < 0.819:
+                        dir_ok = False
+                if dir_ok:
+                    keep_prev = True
+        if keep_prev:
+            # 连续摇镜/变焦: 沿用上一帧机位, 不因静态聚类边界重判为切机位
+            raw_cam[fidx] = prev_cid
+        else:
+            # 优先匹配与该帧某个检测框同机位的最高频簇
+            best_cid = -1
+            for cid, cl in enumerate(non_coexist):
+                if any(_same_camera_table_view(b, net_b, cl["med_box"], cl["med_net"], diag,
+                                               nda=net_d, ndb=cl["med_net_dir"]) for _, b in t_list):
+                    best_cid = cid
+                    break
+            raw_cam[fidx] = best_cid
+            if best_cid >= 0:
+                prev_cid = best_cid
+            else:
+                prev_cid = -1
+        if raw_cam[fidx] >= 0:
+            prev_f = fidx
+            prev_box = primary_box
+            prev_net_d = net_d if net_d is not None else prev_net_d
+        else:
+            prev_cid = -1
+            prev_box = None
 
     # 短暂漏检桥接: 若短缺口 (<0.75s) 前后属于同一机位, 视为同镜头内遮挡/漏检而非切特写
     bridge_gap = max(20, int(round(fps * 0.75)))
@@ -2001,6 +2053,39 @@ def detect_camera_timeline(frames, total_frames, img_hw, fps, args):
         if mapped_cid is not None:
             cam_of_frame[s_i:e_i + 1] = int(mapped_cid)
 
+    # 连续摇镜/变焦收敛后, 镜头内球台框仍可能大幅平移/缩放; 全局机位中位几何
+    # 会随偏 (如网线偏移导致落点半台判断错误)。对这类镜头分配独立局部机位,
+    # 用该镜头帧单独提取台面几何, 避免使用全局 cam_geos 的过期几何。
+    local_shot_origin = {}
+    next_local_cid = len(ordered_cids)
+    for si, sh in enumerate(shots):
+        cid_orig = sh["cam_id"]
+        if cid_orig is None:
+            continue
+        s_i, e_i = int(sh["start_frame"]), int(sh["end_frame"])
+        if (e_i - s_i + 1) < max(25, int(round(fps * 1.0))):
+            continue
+        boxes = [frame_tables[f][0][1] for f in range(s_i, e_i + 1) if f in frame_tables]
+        if len(boxes) < 10:
+            continue
+        k = max(3, len(boxes) // 5)
+        med_early = np.median(np.asarray(boxes[:k], dtype=np.float64), axis=0)
+        med_late = np.median(np.asarray(boxes[-k:], dtype=np.float64), axis=0)
+        iou_el = _bbox_iou_xyxy(tuple(med_early), tuple(med_late))
+        c_e = (0.5 * (med_early[0] + med_early[2]), 0.5 * (med_early[1] + med_early[3]))
+        c_l = (0.5 * (med_late[0] + med_late[2]), 0.5 * (med_late[1] + med_late[3]))
+        cd_el = math.hypot(c_e[0] - c_l[0], c_e[1] - c_l[1])
+        w_ratio = max(1.0, med_late[2] - med_late[0]) / max(1.0, med_early[2] - med_early[0])
+        h_ratio = max(1.0, med_late[3] - med_late[1]) / max(1.0, med_early[3] - med_early[1])
+        if (iou_el < 0.72 or cd_el > 0.05 * diag
+                or w_ratio < 0.80 or w_ratio > 1.25
+                or h_ratio < 0.80 or h_ratio > 1.25):
+            new_cid = next_local_cid
+            next_local_cid += 1
+            sh["cam_id"] = new_cid
+            cam_of_frame[s_i:e_i + 1] = new_cid
+            local_shot_origin[new_cid] = (si, int(cid_orig), s_i, e_i)
+
     frames_by_cam = defaultdict(list)
     for fr in frames:
         fidx = int(fr["frame"])
@@ -2011,7 +2096,7 @@ def detect_camera_timeline(frames, total_frames, img_hw, fps, args):
 
     cam_geos = {}
     cam_scales = {}
-    for cid in range(len(ordered_cids)):
+    for cid in sorted(frames_by_cam.keys()):
         c_frames = frames_by_cam.get(cid, [])
         if len(c_frames) < 3:
             continue
@@ -2034,6 +2119,16 @@ def detect_camera_timeline(frames, total_frames, img_hw, fps, args):
             geo["s_px_m"] = s_px_m
             cam_geos[cid] = geo
             cam_scales[cid] = s_px_m
+        elif cid in local_shot_origin:
+            si_l, orig_cid, s_i, e_i = local_shot_origin[cid]
+            shots[si_l]["cam_id"] = orig_cid
+            cam_of_frame[s_i:e_i + 1] = orig_cid
+
+    for cid in local_shot_origin:
+        if cid not in cam_geos:
+            sh = shots[local_shot_origin[cid][0]]
+            if sh["cam_id"] == cid:
+                sh["cam_id"] = local_shot_origin[cid][1]
 
     # 若有效拟合出的几何不足 2 套且非显式 multi 特写屏蔽场景, 安全回退单机位原生管线
     if mode == "auto" and len(cam_geos) < 2:
