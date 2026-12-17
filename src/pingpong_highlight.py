@@ -3584,8 +3584,29 @@ def build_player_and_racket_tracks(raw_players, raw_rackets, fps, in_w, in_h,
     }
 
 
-def _point_in_player_foot_zone(frame_idx, bx, by, players_by_frame):
-    """判断点是否落在球员脚部区域 (球员框下方 28%, 左右各放宽 10%)。"""
+def _point_in_player_foot_zone(frame_idx, bx, by, players_by_frame,
+                               racket_by_frame=None, fps=25.0):
+    """判断点是否落在球员下半身/白鞋区域 (球员框 y>=0.35h, x 在框内 ±5%)。
+
+    白鞋在跑动/弓步/救球时会被抬到球员框中部 (实测约 0.33~0.70h)，旧版只滤
+    底部 28% (0.72h 以下) 会漏掉这类误检；若点靠近球拍 (真实低位击球)
+    则保留，避免误删击球点。
+    """
+    if racket_by_frame:
+        pad = max(1, int(round(float(fps) * 0.04)))
+        for df in range(-pad, pad + 1):
+            for r in ((racket_by_frame or {}).get(int(frame_idx) + df) or []):
+                try:
+                    cx, cy = float(r["cx"]), float(r["cy"])
+                    diag0 = float(r.get("diag", 20.0))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                # 正常球拍框对角线约 25~60px；超大框(如 300px)多是误把球员/白鞋当球拍
+                if (not math.isfinite(diag0)) or diag0 <= 0.0 or diag0 > 90.0:
+                    continue
+                diag = min(diag0, 45.0)
+                if math.hypot(bx - cx, by - cy) <= max(20.0, 0.90 * diag):
+                    return False
     pm = (players_by_frame or {}).get(int(frame_idx)) or {}
     for rec in pm.values():
         bb = rec.get("bbox")
@@ -3594,33 +3615,40 @@ def _point_in_player_foot_zone(frame_idx, bx, by, players_by_frame):
         x0, y0, x1, y1 = (float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3]))
         w = max(10.0, x1 - x0)
         h = max(10.0, y1 - y0)
-        if (x0 - 0.10 * w) <= bx <= (x1 + 0.10 * w) and (y0 + 0.72 * h) <= by <= (y1 + 0.05 * h):
+        if ((x0 - 0.05 * w) <= bx <= (x1 + 0.05 * w)
+                and (y0 + 0.35 * h) <= by <= (y1 + 0.15 * h)):
             return True
     return False
 
 
-def _filter_ball_cands_foot_zone(ball_cands, players_by_frame):
-    """剔除落在球员脚部区域内的球候选 (白鞋/袜/脚边反光误检)。"""
+def _filter_ball_cands_foot_zone(ball_cands, players_by_frame,
+                                 racket_by_frame=None, fps=25.0):
+    """剔除落在球员脚部/白鞋区域内的球候选 (白鞋/袜/脚边反光误检)。"""
     if not ball_cands or not players_by_frame:
         return ball_cands, 0
     out, dropped = [], 0
     for fidx, cands in ball_cands:
         kept = [c for c in cands
-                if not _point_in_player_foot_zone(fidx, float(c[0]), float(c[1]), players_by_frame)]
+                if not _point_in_player_foot_zone(
+                    fidx, float(c[0]), float(c[1]), players_by_frame,
+                    racket_by_frame=racket_by_frame, fps=fps)]
         dropped += len(cands) - len(kept)
         if kept:
             out.append((fidx, kept))
     return out, dropped
 
 
-def _filter_weak_cands_foot_zone(weak_cands, players_by_frame):
-    """剔除弱候选池中落在球员脚部区域内的点。"""
+def _filter_weak_cands_foot_zone(weak_cands, players_by_frame,
+                                 racket_by_frame=None, fps=25.0):
+    """剔除弱候选池中落在球员脚部/白鞋区域内的点。"""
     if not weak_cands or not players_by_frame:
         return weak_cands, 0
     out, dropped = {}, 0
     for fidx, cands in weak_cands.items():
         kept = [c for c in cands
-                if not _point_in_player_foot_zone(fidx, float(c[0]), float(c[1]), players_by_frame)]
+                if not _point_in_player_foot_zone(
+                    fidx, float(c[0]), float(c[1]), players_by_frame,
+                    racket_by_frame=racket_by_frame, fps=fps)]
         dropped += len(cands) - len(kept)
         if kept:
             out[int(fidx)] = kept
@@ -9633,8 +9661,8 @@ def main():
         del raw_players, raw_rackets
         _pbf = pr_data.get("players_by_frame") or {}
         if _pbf:
-            ball_cands, _n_fc = _filter_ball_cands_foot_zone(ball_cands, _pbf)
-            weak_ball_cands, _n_fw = _filter_weak_cands_foot_zone(weak_ball_cands, _pbf)
+            ball_cands, _n_fc = _filter_ball_cands_foot_zone(ball_cands, _pbf, racket_by_frame=pr_data.get("racket_by_frame"), fps=fps)
+            weak_ball_cands, _n_fw = _filter_weak_cands_foot_zone(weak_ball_cands, _pbf, racket_by_frame=pr_data.get("racket_by_frame"), fps=fps)
             if args.debug and (_n_fc + _n_fw):
                 log(f"  🦶 脚部区域过滤: 剔除球候选 {_n_fc} 点 / 弱候选 {_n_fw} 点")
 
@@ -9725,8 +9753,8 @@ def main():
         del raw_players, raw_rackets
         _pbf = pr_data.get("players_by_frame") or {}
         if _pbf:
-            ball_cands, _n_fc = _filter_ball_cands_foot_zone(ball_cands, _pbf)
-            weak_ball_cands, _n_fw = _filter_weak_cands_foot_zone(weak_ball_cands, _pbf)
+            ball_cands, _n_fc = _filter_ball_cands_foot_zone(ball_cands, _pbf, racket_by_frame=pr_data.get("racket_by_frame"), fps=fps)
+            weak_ball_cands, _n_fw = _filter_weak_cands_foot_zone(weak_ball_cands, _pbf, racket_by_frame=pr_data.get("racket_by_frame"), fps=fps)
             if args.debug and (_n_fc + _n_fw):
                 log(f"  🦶 脚部区域过滤: 剔除球候选 {_n_fc} 点 / 弱候选 {_n_fw} 点")
 
