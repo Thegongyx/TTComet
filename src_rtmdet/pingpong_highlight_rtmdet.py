@@ -2160,6 +2160,16 @@ def run_multi_camera_track_and_events(cam_timeline, ball_cands, fps, in_w, in_h,
         sh_main = merge_weak_short_tracks(
             sh_main, sh_cands, weak_ball_cands, fps, in_w, in_h,
             table_geo=geo, max_jump_ratio=args.max_jump_ratio,
+            frame_lo=s_f, frame_hi=e_f, debug=args.debug,
+            racket_by_frame=(pr_data or {}).get("racket_by_frame"),
+            players_by_frame=(pr_data or {}).get("players_by_frame"))
+        if not sh_main:
+            continue
+        sh_main = recover_track_gaps_with_candidates(
+            sh_main, sh_cands, weak_ball_cands, fps, in_w, in_h,
+            table_geo=geo,
+            racket_by_frame=(pr_data or {}).get("racket_by_frame"),
+            players_by_frame=(pr_data or {}).get("players_by_frame"),
             frame_lo=s_f, frame_hi=e_f, debug=args.debug)
         if not sh_main:
             continue
@@ -2415,8 +2425,9 @@ def recover_weak_ball_points(main_track, weak_cands, fps, frame_w, frame_h,
 
 def merge_weak_short_tracks(main_track, ball_cands, weak_cands, fps, frame_w, frame_h,
                             table_geo=None, max_jump_ratio=0.10,
-                            frame_lo=None, frame_hi=None, debug=False):
-    """允许 1~2 个高置信球点 + 多个低置信球点组成短轨迹, 并在与主轨迹端点
+                            frame_lo=None, frame_hi=None, debug=False,
+                            racket_by_frame=None, players_by_frame=None):
+    """允许 >=1 个高置信球点 + >=2 个低置信球点组成短轨迹, 并在与主轨迹端点
     存在击球方向反转(或平滑衔接)时按击球前后分段合并回主轨迹。"""
     if not main_track or not ball_cands or fps <= 0:
         return main_track
@@ -2426,6 +2437,67 @@ def merge_weak_short_tracks(main_track, ball_cands, weak_cands, fps, frame_w, fr
     if frame_hi is None:
         frame_hi = 10 ** 9
     corridor = table_geo.get("corridor") if table_geo else None
+
+    # -------------------- P0: 合并衔接的物理约束 --------------------
+    # 常规弧段球速约 20~70 px/帧；击球瞬间可到 90~120 px/帧。
+    # 常规衔接上限 ~0.045*diag，击球折返(经拍点/击球区确认)上限 ~0.055*diag；
+    # 超过上限的衔接意味着跨场瞬移(如 54369→54376 的 866px/7帧=124px/帧)必须拒绝。
+    # 速度阈值按 25fps 标定，再按 fps 换算为 px/帧，兼容 25/30/60fps。
+    _fps_ratio = 25.0 / max(1e-6, float(fps))
+    linear_max_speed = max(80.0, diag * 0.045) * _fps_ratio
+    hit_max_speed = max(150.0, diag * 0.070) * _fps_ratio
+    has_cue_maps = bool(racket_by_frame) or bool(players_by_frame)
+    table_quad = table_geo.get("quad") if table_geo else None
+    if table_quad is not None:
+        _tq = np.asarray(table_quad, dtype=np.float64)
+        _tq_h = max(1.0, float(_tq[:, 1].max() - _tq[:, 1].min()))
+    else:
+        _tq_h = 0.0
+
+    def _near_hit_zone(f, x, y):
+        """判断 (x,y) 是否落在击球区 (球拍附近或球员身形框附近)。"""
+        if not has_cue_maps:
+            return True
+        _hit_pad = max(1, int(round(fps * 0.04)))
+        for df in range(-_hit_pad, _hit_pad + 1):
+            for r in ((racket_by_frame or {}).get(f + df) or []):
+                try:
+                    cx, cy = float(r["cx"]), float(r["cy"])
+                    rad = max(70.0, 3.5 * float(r.get("diag", 20.0)))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if math.hypot(x - cx, y - cy) <= rad:
+                    return True
+        pm = (players_by_frame or {}).get(f) or {}
+        for rec in pm.values():
+            bb = rec.get("bbox") if isinstance(rec, dict) else None
+            if not bb or len(bb) < 4:
+                continue
+            try:
+                x0, y0, x1, y1 = map(float, bb[:4])
+            except (TypeError, ValueError):
+                continue
+            w = max(10.0, x1 - x0)
+            h = max(10.0, y1 - y0)
+            if (x0 - 0.25 * w) <= x <= (x1 + 0.25 * w) and (y0 - 0.20 * h) <= y <= (y1 + 0.10 * h):
+                return True
+        return False
+
+    def _near_bounce_zone(x, y):
+        """竖直方向折返(台面弹跳)应靠近主球台。"""
+        if table_quad is None:
+            return True
+        sd = cv2.pointPolygonTest(
+            np.asarray(table_quad, dtype=np.float32).reshape(-1, 1, 2),
+            (float(x), float(y)), True)
+        return sd >= -max(45.0, 0.25 * _tq_h)
+
+    def _is_horizontal_reversal(v1, v2):
+        return (v1 is not None and v2 is not None
+                and v1[0] * v2[0] < 0
+                and abs(v1[0]) > 2.0 * _fps_ratio
+                and abs(v2[0]) > 2.0 * _fps_ratio)
+
     main_keys = sorted(main_track.keys())
     main_set = set(main_keys)
 
@@ -2474,7 +2546,12 @@ def merge_weak_short_tracks(main_track, ball_cands, weak_cands, fps, frame_w, fr
             if len(cd) < 4:
                 continue
             mixed[fidx].append((float(cd[0]), float(cd[1]), float(cd[2]), cd[3], True))
-    for fidx, cands in (weak_cands or {}).items():
+    if frame_lo > -10 ** 8 and frame_hi < 10 ** 8:
+        _weak_items = ((f, weak_cands.get(f)) for f in range(int(frame_lo), int(frame_hi) + 1)
+                       if weak_cands.get(f))
+    else:
+        _weak_items = (weak_cands or {}).items()
+    for fidx, cands in _weak_items:
         fidx = int(fidx)
         if fidx in main_set or fidx < frame_lo or fidx > frame_hi:
             continue
@@ -2602,9 +2679,11 @@ def merge_weak_short_tracks(main_track, ball_cands, weak_cands, fps, frame_w, fr
             return False
         vx1, vy1 = v1
         vx2, vy2 = v2
-        if vx1 * vx2 < 0 and abs(vx1) > 2.0 and abs(vx2) > 2.0:
+        if (vx1 * vx2 < 0 and abs(vx1) > 2.0 * _fps_ratio
+                and abs(vx2) > 2.0 * _fps_ratio):
             return True
-        if (vy1 > 0.5 and vy2 < -0.5) or (vy1 < -0.5 and vy2 > 0.5):
+        _vy_flip_th = 0.5 * _fps_ratio
+        if (vy1 > _vy_flip_th and vy2 < -_vy_flip_th) or (vy1 < -_vy_flip_th and vy2 > _vy_flip_th):
             return True
         return False
 
@@ -2619,7 +2698,7 @@ def merge_weak_short_tracks(main_track, ball_cands, weak_cands, fps, frame_w, fr
         chain = _extend_backward(chain, ref_b)
         n_high = sum(1 for p in chain if p[5])
         n_weak = len(chain) - n_high
-        if not (1 <= n_high <= 2 and n_weak >= 2 and len(chain) >= 3):
+        if not (n_high >= 1 and n_weak >= 2 and len(chain) >= 3):
             continue
         if any(chain[i + 1][0] - chain[i][0] > 2 for i in range(len(chain) - 1)):
             continue
@@ -2655,10 +2734,22 @@ def merge_weak_short_tracks(main_track, ball_cands, weak_cands, fps, frame_w, fr
                     if 0 < dfm <= max(3, int(round(fps * 0.12))):
                         mv = ((bx - float(main_track[pm][0])) / dfm,
                               (by - float(main_track[pm][1])) / dfm)
-                if math.hypot(x0 - bx, y0 - by) / gap <= max_speed:
+                link_spd = math.hypot(x0 - bx, y0 - by) / gap
+                if link_spd <= max_speed:
                     if _is_reversal(mv, tv_start):
-                        merged_ok = True
-                    elif mv is not None:
+                        # P0: 水平折返只能是击球；要求链首位于球沿 mv 前进方向的前方
+                        # (不能越过主轨往回跳)，且落在球拍/球员击球区内。
+                        if _is_horizontal_reversal(mv, tv_start):
+                            forward = (mv is not None and
+                                       ((x0 - bx) * mv[0] + (y0 - by) * mv[1]) > 0.0)
+                            if (forward and link_spd <= hit_max_speed
+                                    and _near_hit_zone(first_f, x0, y0)):
+                                merged_ok = True
+                        else:
+                            # 竖直折返允许是台面弹跳，但必须靠近球台。
+                            if link_spd <= hit_max_speed and _near_bounce_zone(x0, y0):
+                                merged_ok = True
+                    elif mv is not None and link_spd <= linear_max_speed:
                         predx, predy = bx + mv[0] * gap, by + mv[1] * gap
                         if math.hypot(x0 - predx, y0 - predy) <= line_tol:
                             merged_ok = True
@@ -2677,13 +2768,44 @@ def merge_weak_short_tracks(main_track, ball_cands, weak_cands, fps, frame_w, fr
                         if 0 < dfm <= max(3, int(round(fps * 0.12))):
                             mv = ((float(main_track[nm][0]) - ax) / dfm,
                                   (float(main_track[nm][1]) - ay) / dfm)
-                    if math.hypot(x1 - ax, y1 - ay) / gap <= max_speed:
+                    link_spd = math.hypot(x1 - ax, y1 - ay) / gap
+                    if link_spd <= max_speed:
                         if _is_reversal(mv, tv_end):
-                            merged_ok = True
-                        elif mv is not None:
+                            if _is_horizontal_reversal(mv, tv_end):
+                                # after 分支: 主轨 af 是击球后的后续飞行方向 mv，
+                                # 反推链尾(击球点)应位于 af 的后方，且链尾在击球区内。
+                                behind = (mv is not None and
+                                          ((ax - x1) * mv[0] + (ay - y1) * mv[1]) > 0.0)
+                                if (behind and link_spd <= hit_max_speed
+                                        and _near_hit_zone(last_f, x1, y1)):
+                                    merged_ok = True
+                            else:
+                                if link_spd <= hit_max_speed and _near_bounce_zone(x1, y1):
+                                    merged_ok = True
+                        elif mv is not None and link_spd <= linear_max_speed:
                             predx, predy = ax - mv[0] * gap, ay - mv[1] * gap
                             if math.hypot(x1 - predx, y1 - predy) <= line_tol:
                                 merged_ok = True
+
+        if not merged_ok:
+            # P1: 与主轨暂未衔接的高质量真球短链 (跨过击球点的孤立强轨迹段)。
+            # 仅接受 >=2 个高置信点且跨度/速度达标的链，排除只有 1 个高置信点的
+            # 球员手持球假链 (如 54376~54384 仅 54381 一个高置信点)。
+            if (n_high >= 2 and len(chain) >= 4
+                    and (last_f - first_f) >= max(2, int(round(fps * 0.12)))):
+                max_disp = 0.0
+                for ci in range(len(chain)):
+                    for cj in range(ci + 1, len(chain)):
+                        d = math.hypot(chain[cj][1] - chain[ci][1],
+                                       chain[cj][2] - chain[ci][2])
+                        if d > max_disp:
+                            max_disp = d
+                span_f = max(1, last_f - first_f)
+                avg_spd = max_disp / span_f
+                min_disp = max(90.0, diag * 0.050)
+                min_spd = max(15.0, diag * 0.008) * _fps_ratio
+                if max_disp >= min_disp and avg_spd >= min_spd:
+                    merged_ok = True
 
         if not merged_ok:
             continue
@@ -2703,6 +2825,276 @@ def merge_weak_short_tracks(main_track, ball_cands, weak_cands, fps, frame_w, fr
         log(f"  🛟 低置信短轨迹合并: 新增 {n_tracks} 段 / {n_added} 帧")
     elif debug:
         log("  🛟 低置信短轨迹合并: 未找到可合并短轨迹")
+    return main_track
+
+
+def recover_track_gaps_with_candidates(main_track, ball_cands, weak_cands, fps,
+                                       frame_w, frame_h, table_geo=None,
+                                       racket_by_frame=None, players_by_frame=None,
+                                       frame_lo=None, frame_hi=None, debug=False):
+    """P1: 用强/弱候选球点填补主轨迹相邻锚点之间的缺口。
+
+    - 常规缺口: 候选点需贴近 A→B 的运动连续轨迹, 且步速不超过物理上限；
+    - 击球缺口: 当进入方向指向球拍/球员击球区时, 允许在击球区内发生折返,
+      从而把球拍附近的低置信球点(如 54375~54380)接回主轨, 保证 hit 事件可检出。
+    - 兼容 25/30/60fps: 速度阈值按 25fps 标定后随 fps 缩放；帧窗口按秒换算。
+    """
+    if not main_track or fps <= 0:
+        return main_track
+    diag = math.hypot(frame_w, frame_h)
+    fps_ratio = 25.0 / max(1e-6, float(fps))
+    # 单步(跨缺口)速度上限: 允许击球瞬间的高速球 (~170 px/帧 @25fps)
+    max_step_speed = max(160.0, diag * 0.075) * fps_ratio
+    max_step_gap = max(3, int(round(fps * 0.50)))
+    max_fill_gap = max(6, int(round(fps * 0.80)))
+    if frame_lo is None:
+        frame_lo = -10 ** 9
+    if frame_hi is None:
+        frame_hi = 10 ** 9
+
+    # ---------- 候选球点池 (强+弱, 按帧去重) ----------
+    pool = defaultdict(list)
+
+    def _push(fidx, cx, cy, conf, bbox):
+        for i, ex in enumerate(pool[fidx]):
+            if math.hypot(ex[0] - cx, ex[1] - cy) <= 4.0:
+                if conf > ex[2]:
+                    pool[fidx][i] = (cx, cy, conf, bbox)
+                return
+        pool[fidx].append((cx, cy, conf, bbox))
+
+    for fidx, cands in (ball_cands or []):
+        try:
+            fidx = int(fidx)
+        except (TypeError, ValueError):
+            continue
+        if fidx < frame_lo or fidx > frame_hi:
+            continue
+        for cd in cands or []:
+            try:
+                _push(fidx, float(cd[0]), float(cd[1]), float(cd[2]),
+                      cd[3] if len(cd) > 3 else None)
+            except (TypeError, ValueError, IndexError):
+                continue
+    if frame_lo > -10 ** 8 and frame_hi < 10 ** 8:
+        _weak_items = ((f, weak_cands.get(f)) for f in range(int(frame_lo), int(frame_hi) + 1)
+                       if weak_cands.get(f))
+    else:
+        _weak_items = (weak_cands or {}).items()
+    for fidx, cands in _weak_items:
+        try:
+            fidx = int(fidx)
+        except (TypeError, ValueError):
+            continue
+        if fidx < frame_lo or fidx > frame_hi:
+            continue
+        for cd in cands or []:
+            try:
+                _push(fidx, float(cd[0]), float(cd[1]), float(cd[2]),
+                      cd[3] if len(cd) > 3 else None)
+            except (TypeError, ValueError, IndexError):
+                continue
+
+    has_cue_maps = bool(racket_by_frame) or bool(players_by_frame)
+    table_quad = table_geo.get("quad") if table_geo else None
+    if table_quad is not None:
+        _tq = np.asarray(table_quad, dtype=np.float64)
+        _tq_h = max(1.0, float(_tq[:, 1].max() - _tq[:, 1].min()))
+        _tq_poly = np.asarray(table_quad, dtype=np.float32).reshape(-1, 1, 2)
+    else:
+        _tq_h = 0.0
+        _tq_poly = None
+
+    def _near_hit_zone(f, x, y):
+        if not has_cue_maps:
+            return False
+        _hit_pad = max(1, int(round(fps * 0.04)))
+        for df in range(-_hit_pad, _hit_pad + 1):
+            for r in ((racket_by_frame or {}).get(f + df) or []):
+                try:
+                    cx, cy = float(r["cx"]), float(r["cy"])
+                    rad = max(70.0, 3.5 * float(r.get("diag", 20.0)))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if math.hypot(x - cx, y - cy) <= rad:
+                    return True
+        pm = (players_by_frame or {}).get(f) or {}
+        for rec in pm.values():
+            bb = rec.get("bbox") if isinstance(rec, dict) else None
+            if not bb or len(bb) < 4:
+                continue
+            try:
+                x0, y0, x1, y1 = map(float, bb[:4])
+            except (TypeError, ValueError):
+                continue
+            w = max(10.0, x1 - x0)
+            h = max(10.0, y1 - y0)
+            if (x0 - 0.25 * w) <= x <= (x1 + 0.25 * w) and (y0 - 0.20 * h) <= y <= (y1 + 0.10 * h):
+                return True
+        return False
+
+    def _near_bounce_zone(x, y):
+        if _tq_poly is None:
+            return False
+        sd = cv2.pointPolygonTest(_tq_poly, (float(x), float(y)), True)
+        return sd >= -max(45.0, 0.25 * _tq_h)
+
+    def _step_delta(prev_x, prev_y, prev_f, prevprev, v_ext,
+                    nx, ny, nf, c_conf=None):
+        """校验一步衔接并返回得分增量 (None=不合法)。"""
+        df = nf - prev_f
+        if df <= 0 or df > max_step_gap:
+            return None
+        dx, dy = nx - prev_x, ny - prev_y
+        dist = math.hypot(dx, dy)
+        spd = dist / df
+        if spd > max_step_speed:
+            return None
+        if prevprev is not None and prevprev[1] is not None and prev_f > prevprev[1]:
+            dfp = prev_f - prevprev[1]
+            vpx = (prev_x - prevprev[0]) / dfp
+            vpy = (prev_y - prevprev[2]) / dfp
+        elif v_ext is not None:
+            vpx, vpy = v_ext
+        else:
+            vpx = vpy = None
+        vnx, vny = dx / df, dy / df
+        cosang = 1.0
+        if vpx is not None:
+            sp = math.hypot(vpx, vpy)
+            sn = math.hypot(vnx, vny)
+            if sp > 1e-6 and sn > 1e-6:
+                cosang = (vpx * vnx + vpy * vny) / (sp * sn)
+                horiz_flip = (vpx * vnx < 0 and abs(vpx) > 2.0 * fps_ratio
+                              and abs(vnx) > 2.0 * fps_ratio)
+                # 只对横向折返要求击球区；竖直方向变化可由重力/台面弹跳自然产生，
+                # 不做区域限制 (避免把抛物线顶点/轻微抖动误判为非法折返)。
+                if horiz_flip:
+                    if not _near_hit_zone(prev_f, prev_x, prev_y):
+                        return None
+                if sn > 4.0 * sp + 8.0 * fps_ratio and dist > 20.0:
+                    if not (_near_hit_zone(prev_f, prev_x, prev_y)
+                            or _near_bounce_zone(prev_x, prev_y)):
+                        return None
+        penalty = 8.0 * (spd / max(max_step_speed, 1e-6)) ** 2
+        if vpx is not None:
+            penalty += 4.0 * (1.0 - cosang)
+        if c_conf is None:
+            return -penalty
+        reward = 10.0 * (0.4 + min(1.0, max(0.0, float(c_conf))))
+        return reward - penalty
+
+    keys = sorted(main_track.keys())
+    n_added = 0
+    n_gaps = 0
+    for ki in range(len(keys) - 1):
+        fa, fb = keys[ki], keys[ki + 1]
+        gap = fb - fa
+        if gap < 2 or gap > max_fill_gap:
+            continue
+        nodes_by_frame = {}
+        for f in range(fa + 1, fb):
+            cs = pool.get(f)
+            if cs:
+                nodes_by_frame[f] = cs
+        if not nodes_by_frame:
+            continue
+        xa, ya = float(main_track[fa][0]), float(main_track[fa][1])
+        xb, yb = float(main_track[fb][0]), float(main_track[fb][1])
+        vA = None
+        if ki >= 1:
+            fp = keys[ki - 1]
+            dfp = fa - fp
+            if 0 < dfp <= max(1, int(round(fps * 0.16))):
+                vA = ((xa - float(main_track[fp][0])) / dfp,
+                      (ya - float(main_track[fp][1])) / dfp)
+        vB = None
+        if ki + 2 < len(keys):
+            fn = keys[ki + 2]
+            dfn = fn - fb
+            if 0 < dfn <= max(1, int(round(fps * 0.16))):
+                vB = ((float(main_track[fn][0]) - xb) / dfn,
+                      (float(main_track[fn][1]) - yb) / dfn)
+
+        # DP: 每个候选点保存当前最高分路径 [(f,x,y,conf,bbox), ...]
+        states = {}  # (f, idx) -> (score, path)
+        frames_sorted = sorted(nodes_by_frame.keys())
+        for f in frames_sorted:
+            cands_f = nodes_by_frame[f]
+            # 可衔接的前驱: 锚点 A + 最近 max_step_gap 帧内已有状态的候选
+            pred_nodes = []
+            for pf in range(max(fa, f - max_step_gap), f):
+                if pf == fa:
+                    continue
+                for pi, cs_prev in enumerate(nodes_by_frame.get(pf, [])):
+                    st = states.get((pf, pi))
+                    if st is not None:
+                        pred_nodes.append((pf, pi, st[0], st[1]))
+            for ci, c in enumerate(cands_f):
+                cx, cy, cc = float(c[0]), float(c[1]), float(c[2])
+                cb = c[3] if len(c) > 3 else None
+                best = None
+                # 从锚点 A 出发
+                delta = _step_delta(xa, ya, fa, None, vA, cx, cy, f, cc)
+                if delta is not None:
+                    best = (delta, [(f, cx, cy, cc, cb)])
+                # 从前面候选状态延伸
+                for pf, pi, pscore, ppath in pred_nodes:
+                    last = ppath[-1]
+                    if len(ppath) >= 2:
+                        pp2 = ppath[-2]
+                        prevprev = (float(pp2[1]), int(pp2[0]), float(pp2[2]))
+                    else:
+                        prevprev = (xa, fa, ya)
+                    delta = _step_delta(float(last[1]), float(last[2]), int(last[0]),
+                                        prevprev, None, cx, cy, f, cc)
+                    if delta is None:
+                        continue
+                    ns = pscore + delta
+                    if best is None or ns > best[0]:
+                        best = (ns, ppath + [(f, cx, cy, cc, cb)])
+                if best is not None:
+                    states[(f, ci)] = best
+        if not states:
+            continue
+        # 收尾: 末候选 → 锚点 B
+        best_finish = None
+        for (f, ci), (score, path) in states.items():
+            last = path[-1]
+            if len(path) >= 2:
+                pp2 = path[-2]
+                prevprev = (float(pp2[1]), int(pp2[0]), float(pp2[2]))
+            else:
+                prevprev = (xa, fa, ya)
+            delta = _step_delta(float(last[1]), float(last[2]), int(last[0]),
+                                prevprev, None, xb, yb, fb, None)
+            if delta is None:
+                continue
+            # 到达 B 的方向应与 B 的后续飞行方向一致(除非 B 在击球区)
+            if vB is not None and not _near_hit_zone(fb, xb, yb):
+                if ((xb - float(last[1])) * vB[0]
+                        + (yb - float(last[2])) * vB[1]) <= 0.0:
+                    continue
+            fs = score + delta
+            if best_finish is None or fs > best_finish[0]:
+                best_finish = (fs, path)
+        if best_finish is None:
+            continue
+        path = best_finish[1]
+        added_here = 0
+        for (f, x, y, conf, bbox) in path:
+            if f in main_track:
+                continue
+            main_track[f] = (x, y, conf, bbox)
+            added_here += 1
+        if added_here:
+            n_added += added_here
+            n_gaps += 1
+            if debug:
+                log(f"  🔗 缺口补点 @{fa}→{fb}: +{added_here} 帧 "
+                    f"{[(p[0], round(p[1]), round(p[2])) for p in path]}")
+    if n_added:
+        log(f"  🔗 真球缺口补点: {n_gaps} 段缺口 / 新增 {n_added} 帧")
     return main_track
 
 
@@ -3215,6 +3607,49 @@ def build_player_and_racket_tracks(raw_players, raw_rackets, fps, in_w, in_h,
     }
 
 
+def _point_in_player_foot_zone(frame_idx, bx, by, players_by_frame):
+    """判断点是否落在球员脚部区域 (球员框下方 28%, 左右各放宽 10%)。"""
+    pm = (players_by_frame or {}).get(int(frame_idx)) or {}
+    for rec in pm.values():
+        bb = rec.get("bbox")
+        if not bb or len(bb) < 4:
+            continue
+        x0, y0, x1, y1 = (float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3]))
+        w = max(10.0, x1 - x0)
+        h = max(10.0, y1 - y0)
+        if (x0 - 0.10 * w) <= bx <= (x1 + 0.10 * w) and (y0 + 0.72 * h) <= by <= (y1 + 0.05 * h):
+            return True
+    return False
+
+
+def _filter_ball_cands_foot_zone(ball_cands, players_by_frame):
+    """剔除落在球员脚部区域内的球候选 (白鞋/袜/脚边反光误检)。"""
+    if not ball_cands or not players_by_frame:
+        return ball_cands, 0
+    out, dropped = [], 0
+    for fidx, cands in ball_cands:
+        kept = [c for c in cands
+                if not _point_in_player_foot_zone(fidx, float(c[0]), float(c[1]), players_by_frame)]
+        dropped += len(cands) - len(kept)
+        if kept:
+            out.append((fidx, kept))
+    return out, dropped
+
+
+def _filter_weak_cands_foot_zone(weak_cands, players_by_frame):
+    """剔除弱候选池中落在球员脚部区域内的点。"""
+    if not weak_cands or not players_by_frame:
+        return weak_cands, 0
+    out, dropped = {}, 0
+    for fidx, cands in weak_cands.items():
+        kept = [c for c in cands
+                if not _point_in_player_foot_zone(fidx, float(c[0]), float(c[1]), players_by_frame)]
+        dropped += len(cands) - len(kept)
+        if kept:
+            out[int(fidx)] = kept
+    return out, dropped
+
+
 def filter_static_ball_candidates(ball_cands, fps, frame_w, frame_h,
                                   min_static_count=10, debug=False):
     if not ball_cands:
@@ -3597,7 +4032,9 @@ def build_main_ball_track(ball_cands, fps, frame_w, frame_h, table_geo=None, deb
         x1, y1 = pts[-1][1], pts[-1][2]
         # 限制跨缺口的绝对位移上限, 防止速度外推在长缺口上瞬移抓到远端/隔壁台噪点
         d_last = math.hypot(cx - x1, cy - y1)
-        max_abs_jump = max_jump * (1.0 + 0.30 * min(gap - 1, 3))
+        # gap 换算到 25fps 等效帧数, 让跨帧容差与帧率解耦 (60fps 同 Δt 帧数×2.4)
+        gap_ref = gap * 25.0 / max(1e-6, float(fps))
+        max_abs_jump = max_jump * (1.0 + 0.30 * min(max(0.0, gap_ref - 1.0), 3.0))
         if d_last > max_abs_jump:
             return None
         d_pred = math.hypot(cx - px, cy - py)
@@ -3662,7 +4099,12 @@ def build_main_ball_track(ball_cands, fps, frame_w, frame_h, table_geo=None, deb
                 gap = fidx - tr["pts"][-1][0]
                 preds.append(predict(tr, fidx))
                 if len(tr["pts"]) == 1:
-                    tols.append(max_jump * (0.90 if gap == 1 else 0.65))
+                    if gap == 1:
+                        tols.append(max_jump * 0.90)
+                    else:
+                        # 单点轨无速度先验, 容差随等效时间 gap 放宽 (兼容 25/30/60fps)
+                        gap_ref = gap * 25.0 / max(1e-6, float(fps))
+                        tols.append(max_jump * min(1.8, 0.65 + 0.35 * max(0.0, gap_ref - 1.0)))
                 elif gap == 1:
                     tols.append(max_jump * 0.90)
                 else:
@@ -5768,7 +6210,7 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
             last_cut_frame = max(prior_cuts)
     slow_run_frames = 0
     near_player_run = 0
-    near_player_held = 0
+    near_player_held_by = {}
     far_gap_run = 0
     no_bounce_last_frame = None
     # 待定判罚: own_side_bounce 先记账, 允许被后续球路推翻 (见 below)
@@ -6014,20 +6456,23 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
             # 水平落在球员身形范围内 (左右各放宽 0.6 个身宽), 竖直允许高出头顶
             if (x0 - 0.6 * w) <= bx <= (x1 + 0.6 * w) and by >= (y0 - 1.5 * h):
                 return True
-        for df in (0, -1, 1):
+        _hit_pad = max(1, int(round(fps * 0.04)))
+        for df in range(-_hit_pad, _hit_pad + 1):
             for r in ((racket_by_frame or {}).get(f + df) or []):
                 if math.hypot(bx - r["cx"], by - r["cy"]) <= max(24.0, 3.5 * r["diag"]):
                     return True
         return False
 
     def _ball_held_by_player(f_i, bx, by):
-        """球是否已经到球员身上 (捡球/拿在手里), 用于判「这一分结束了」。
+        """返回球贴着的球员 slot (无则 None)。
 
         比 _ball_near_player 更严: 球必须落在球员身形方框内(四边各放宽一点),
         不含头顶上方的抛球区、也不含球拍附近的击球区。
+        同时落入两个框时取离中心更近的球员。
         """
         pm = (players_by_frame or {}).get(f_i) or {}
-        for rec in pm.values():
+        best_slot, best_d2 = None, None
+        for slot, rec in pm.items():
             bb = rec.get("bbox")
             if not bb:
                 continue
@@ -6035,8 +6480,11 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
             w = max(10.0, x1 - x0)
             h = max(10.0, y1 - y0)
             if (x0 - 0.05 * w) <= bx <= (x1 + 0.05 * w) and (y0 - 0.05 * h) <= by <= (y1 + 0.05 * h):
-                return True
-        return False
+                cx, cy = (x0 + x1) * 0.5, (y0 + y1) * 0.5
+                d2 = (bx - cx) ** 2 + (by - cy) ** 2
+                if best_slot is None or d2 < best_d2:
+                    best_slot, best_d2 = slot, d2
+        return best_slot
 
     def _serve_drop_ok(f_i):
         """触拍前的一段: 球持续下落, 且全程都在球员/球拍附近。
@@ -6168,7 +6616,7 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
     # 容忍连续这么多帧被判"远处"而不打断计数(球贴人时位置常在框边外抖一帧)
     NEAR_PLAYER_MAX_FAR_GAP = 2
     near_player_run = 0
-    near_player_held = 0
+    near_player_held_by = {}
     near_run_start = 0
     far_gap_run = 0
 
@@ -6262,7 +6710,7 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 rally_state = RallyState.IN_PLAY
                 slow_run_frames = 0
                 near_player_run = 0
-                near_player_held = 0
+                near_player_held_by = {}
                 far_gap_run = 0
                 near_run_start = frame_idx
                 pending_fault = None
@@ -6324,7 +6772,7 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 rally_state = RallyState.IN_PLAY
                 slow_run_frames = 0
                 near_player_run = 0
-                near_player_held = 0
+                near_player_held_by = {}
                 far_gap_run = 0
                 near_run_start = frame_idx
                 pending_fault = None
@@ -6411,37 +6859,43 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 for ev in events_by_frame.get(frame_idx, []))
             if near_activity_here:
                 near_player_run = 0
-                near_player_held = 0
+                near_player_held_by = {}
                 far_gap_run = 0
             elif entry is None:
                 if near_player_run == 0:
                     near_run_start = frame_idx
                 near_player_run += 1
                 far_gap_run = 0
-            elif _ball_held_by_player(frame_idx, bx, by):
-                if near_player_run == 0:
-                    near_run_start = frame_idx
-                near_player_run += 1
-                near_player_held += 1
-                far_gap_run = 0
             else:
-                far_gap_run += 1
-                if far_gap_run > NEAR_PLAYER_MAX_FAR_GAP:
-                    near_player_run = 0
-                    near_player_held = 0
+                held_slot = _ball_held_by_player(frame_idx, bx, by)
+                if held_slot is not None:
+                    if near_player_run == 0:
+                        near_run_start = frame_idx
+                    near_player_run += 1
+                    near_player_held_by[held_slot] = near_player_held_by.get(held_slot, 0) + 1
                     far_gap_run = 0
+                else:
+                    far_gap_run += 1
+                    if far_gap_run > NEAR_PLAYER_MAX_FAR_GAP:
+                        near_player_run = 0
+                        near_player_held_by = {}
+                        far_gap_run = 0
+            _held_total = sum(near_player_held_by.values())
+            # 贴身必须集中在同一名球员；窗口内贴到两个不同球员时不满足“拿球/捡球”语义
             end_by_near_player = (
                 near_player_run >= NEAR_PLAYER_END_FRAMES
-                and near_player_held >= max(
+                and len(near_player_held_by) == 1
+                and _held_total >= max(
                     1, int(round(near_player_run * NEAR_PLAYER_HELD_RATIO))))
             if end_by_near_player and _has_activity_in_window(near_run_start, frame_idx):
                 near_player_run = 0
-                near_player_held = 0
+                near_player_held_by = {}
                 far_gap_run = 0
                 end_by_near_player = False
             if end_by_near_player and debug:
+                _held_slot, _held_n = next(iter(near_player_held_by.items()))
                 log(f"  🖐️ 连续 {near_player_run} 帧无球/贴人 @{frame_idx} "
-                    f"(贴身 {near_player_held} 帧) → 判回合结束")
+                    f"(贴身 {_held_n} 帧, 球员 {_held_slot}) → 判回合结束")
             end_by_closeup = False
             if is_multi and 0 <= frame_idx < len(shot_of_frame):
                 sh_idx = int(shot_of_frame[frame_idx])
@@ -6543,7 +6997,7 @@ def detect_rallies(filled_track, fps, total_frames, raw_log_path, table_geo=None
                 current_rally = None
                 slow_run_frames = 0
                 near_player_run = 0
-                near_player_held = 0
+                near_player_held_by = {}
                 far_gap_run = 0
                 no_bounce_last_frame = None
                 prev_side = side
@@ -9202,6 +9656,12 @@ def main():
             raw_players, raw_rackets, fps, in_w, in_h,
             table_geo=table_geo, cam_timeline=None, debug=args.debug)
         del raw_players, raw_rackets
+        _pbf = pr_data.get("players_by_frame") or {}
+        if _pbf:
+            ball_cands, _n_fc = _filter_ball_cands_foot_zone(ball_cands, _pbf)
+            weak_ball_cands, _n_fw = _filter_weak_cands_foot_zone(weak_ball_cands, _pbf)
+            if args.debug and (_n_fc + _n_fw):
+                log(f"  🦶 脚部区域过滤: 剔除球候选 {_n_fc} 点 / 弱候选 {_n_fw} 点")
 
         ball_cands = filter_static_ball_candidates(
             ball_cands, fps, in_w, in_h,
@@ -9227,6 +9687,14 @@ def main():
         main_track = merge_weak_short_tracks(
             main_track, ball_cands, weak_ball_cands, fps, in_w, in_h,
             table_geo=table_geo, max_jump_ratio=args.max_jump_ratio,
+            debug=args.debug,
+            racket_by_frame=pr_data.get("racket_by_frame"),
+            players_by_frame=pr_data.get("players_by_frame"))
+        main_track = recover_track_gaps_with_candidates(
+            main_track, ball_cands, weak_ball_cands, fps, in_w, in_h,
+            table_geo=table_geo,
+            racket_by_frame=pr_data.get("racket_by_frame"),
+            players_by_frame=pr_data.get("players_by_frame"),
             debug=args.debug)
         log(f"   主轨迹净化后点数: {len(main_track)}")
 
@@ -9280,6 +9748,12 @@ def main():
             raw_players, raw_rackets, fps, in_w, in_h,
             table_geo=table_geo, cam_timeline=cam_timeline, debug=args.debug)
         del raw_players, raw_rackets
+        _pbf = pr_data.get("players_by_frame") or {}
+        if _pbf:
+            ball_cands, _n_fc = _filter_ball_cands_foot_zone(ball_cands, _pbf)
+            weak_ball_cands, _n_fw = _filter_weak_cands_foot_zone(weak_ball_cands, _pbf)
+            if args.debug and (_n_fc + _n_fw):
+                log(f"  🦶 脚部区域过滤: 剔除球候选 {_n_fc} 点 / 弱候选 {_n_fw} 点")
 
         main_track, filled, ball_speed_table, (p50, p95), events, hl_bounce_halves = (
             run_multi_camera_track_and_events(
